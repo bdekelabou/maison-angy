@@ -4228,6 +4228,219 @@
       `;
     }
 
+    // --- 🛡️ CUMULATIVE STOCK & DUPLICATE CHECK HELPERS (SALES & ORDER EDITS) ---
+    function escSaleHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function getAvailableSaleProducts(rows = []) {
+      const selectedIds = new Set((rows || []).map(r => parseInt(r.productId, 10)));
+      return (appData.products || []).filter(p => !p.isArchived || selectedIds.has(p.id));
+    }
+
+    function computeRowsStockAnalysis(rows, extraStockMap = {}) {
+      const products = appData.products || [];
+      const usageByProduct = {};
+
+      (rows || []).forEach((r, idx) => {
+        const pid = parseInt(r.productId, 10);
+        const qty = Number(r.quantity) || 0;
+        if (!usageByProduct[pid]) {
+          const prod = products.find(p => p.id === pid);
+          const baseStock = prod ? (prod.stock || 0) : 0;
+          const extra = extraStockMap[pid] || 0;
+          const avail = baseStock + extra;
+          usageByProduct[pid] = {
+            productId: pid,
+            productName: prod ? (prod.name || 'Article').trim() : 'Article',
+            stockAvailable: avail,
+            minAlert: prod ? (prod.minStockAlert || 3) : 3,
+            totalQty: 0,
+            rowCount: 0,
+            rowIndices: []
+          };
+        }
+        usageByProduct[pid].totalQty += qty;
+        usageByProduct[pid].rowCount += 1;
+        usageByProduct[pid].rowIndices.push(idx);
+      });
+
+      const overStockErrors = [];
+      const duplicateWarnings = [];
+      const thresholdWarnings = [];
+      let hasInvalidQty = false;
+
+      (rows || []).forEach(r => {
+        const qty = Number(r.quantity);
+        if (!Number.isFinite(qty) || qty < 1) hasInvalidQty = true;
+      });
+
+      Object.values(usageByProduct).forEach(info => {
+        info.remainingAfter = info.stockAvailable - info.totalQty;
+        info.isOverStock = info.totalQty > info.stockAvailable;
+        info.isDuplicate = info.rowCount > 1;
+        info.isOutAfter = !info.isOverStock && info.remainingAfter === 0;
+        info.isBelowThreshold = !info.isOverStock && info.remainingAfter <= info.minAlert;
+
+        if (info.isOverStock) {
+          const manque = info.totalQty - info.stockAvailable;
+          if (info.isDuplicate) {
+            overStockErrors.push(
+              `« ${info.productName} » est répété ${info.rowCount} fois (${info.totalQty} pcs au total), mais vous n'avez que ${info.stockAvailable} pcs en stock (dépassement de ${manque} pcs).`
+            );
+          } else {
+            overStockErrors.push(
+              `« ${info.productName} » : ${info.totalQty} pcs demandées alors que le stock disponible est de ${info.stockAvailable} pcs maximum.`
+            );
+          }
+        } else if (info.isDuplicate) {
+          duplicateWarnings.push(
+            `« ${info.productName} » apparaît sur ${info.rowCount} lignes (total : ${info.totalQty} / ${info.stockAvailable} pcs en stock).`
+          );
+        }
+
+        if (info.isBelowThreshold) {
+          if (info.remainingAfter === 0) {
+            thresholdWarnings.push(`« ${info.productName} » sera épuisé (0 pcs restante, seuil d'alerte : ${info.minAlert}).`);
+          } else {
+            thresholdWarnings.push(`« ${info.productName} » passe en bas du seuil (${info.remainingAfter} pcs restantes ≤ seuil de ${info.minAlert}).`);
+          }
+        }
+      });
+
+      return {
+        usageByProduct,
+        overStockErrors,
+        duplicateWarnings,
+        thresholdWarnings,
+        hasInvalidQty,
+        hasBlockingError: overStockErrors.length > 0 || hasInvalidQty
+      };
+    }
+
+    function pickNextAvailableProduct(rows, extraStockMap = {}) {
+      const active = (appData.products || []).filter(p => !p.isArchived);
+      const usedById = {};
+      (rows || []).forEach(r => {
+        const pid = parseInt(r.productId, 10);
+        usedById[pid] = (usedById[pid] || 0) + (Number(r.quantity) || 0);
+      });
+
+      const unusedWithStock = active.find(p => {
+        const avail = (p.stock || 0) + (extraStockMap[p.id] || 0);
+        return !usedById[p.id] && avail > 0;
+      });
+      if (unusedWithStock) return unusedWithStock;
+
+      const anyWithRemaining = active.find(p => {
+        const avail = (p.stock || 0) + (extraStockMap[p.id] || 0);
+        return (avail - (usedById[p.id] || 0)) > 0;
+      });
+      return anyWithRemaining || null;
+    }
+
+    function buildProductOptionLabel(p, availTotal, otherUsed) {
+      const dispoForRow = availTotal - otherUsed;
+      const minAlert = p.minStockAlert || 3;
+      const cleanName = (p.name || 'Article').trim();
+      if (dispoForRow <= 0) {
+        if (otherUsed > 0) {
+          return `🔴 ${cleanName} (Épuisé — 0/${availTotal} dispo, déjà ${otherUsed} pris)`;
+        }
+        return `🔴 ${cleanName} (Rupture — Stock: 0 pcs)`;
+      }
+      if (otherUsed > 0) {
+        return `⚠️ ${cleanName} (Reste ${dispoForRow}/${availTotal} pcs — déjà ${otherUsed} dans la vente)`;
+      }
+      if (availTotal <= minAlert) {
+        return `🟠 ${cleanName} (Stock bas: ${availTotal} pcs)`;
+      }
+      return `${cleanName} (Stock: ${availTotal} pcs)`;
+    }
+
+    function getOtherRowsUsedQty(rows, currentIdx, productId) {
+      const targetId = parseInt(productId, 10);
+      let sum = 0;
+      (rows || []).forEach((r, i) => {
+        if (i !== currentIdx && parseInt(r.productId, 10) === targetId) {
+          sum += (Number(r.quantity) || 0);
+        }
+      });
+      return sum;
+    }
+
+    function renderRowStockFeedbackHtml(row, idx, analysis, removeFnName) {
+      const pid = parseInt(row.productId, 10);
+      const info = analysis.usageByProduct[pid];
+      const qty = Number(row.quantity);
+      if (!info) return '';
+
+      if (!Number.isFinite(qty) || qty < 1) {
+        return `<div style="margin-top:0.45rem; padding:0.4rem 0.6rem; border-radius:6px; background:#fee2e2; color:#991b1b; font-size:0.76rem; font-weight:700; border:1px solid #fca5a5;">
+          🚨 Quantité invalide : saisissez au moins 1 pièce.
+        </div>`;
+      }
+
+      if (info.isOverStock) {
+        const manque = info.totalQty - info.stockAvailable;
+        const dupText = info.isDuplicate
+          ? `« ${escSaleHtml(info.productName)} » est répété ${info.rowCount} fois (${info.totalQty} pcs au total sur ${info.stockAvailable} pcs en stock — dépassement de ${manque} pcs) !`
+          : `Vous demandez ${info.totalQty} pcs de « ${escSaleHtml(info.productName)} » alors que le stock disponible est de ${info.stockAvailable} pcs maximum (manque ${manque} pcs) !`;
+        const canQuickRemove = info.isDuplicate && idx > info.rowIndices[0];
+        return `<div style="margin-top:0.45rem; padding:0.45rem 0.65rem; border-radius:6px; background:#fee2e2; color:#991b1b; font-size:0.77rem; font-weight:700; border:1px solid #f87171; display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+          <span>🚨 EN BAS DU SEUIL / STOCK DÉPASSÉ : ${dupText}</span>
+          ${canQuickRemove ? `<button type="button" onclick="${removeFnName}(${idx})" style="background:#b91c1c; color:#fff; border:none; border-radius:4px; padding:3px 9px; font-size:0.73rem; font-weight:700; cursor:pointer;">🗑️ Retirer ce doublon</button>` : ''}
+        </div>`;
+      }
+
+      const parts = [];
+      if (info.isDuplicate) {
+        const canQuickRemove = idx > info.rowIndices[0];
+        parts.push(`<div style="margin-top:0.45rem; padding:0.4rem 0.6rem; border-radius:6px; background:#fef3c7; color:#92400e; font-size:0.76rem; font-weight:700; border:1px solid #fcd34d; display:flex; justify-content:space-between; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+          <span>⚠️ Attention doublon : « ${escSaleHtml(info.productName)} » apparaît ${info.rowCount} fois (Total : ${info.totalQty} / ${info.stockAvailable} pcs en stock).</span>
+          ${canQuickRemove ? `<button type="button" onclick="${removeFnName}(${idx})" style="background:#d97706; color:#fff; border:none; border-radius:4px; padding:2px 8px; font-size:0.72rem; font-weight:700; cursor:pointer;">🗑️ Retirer doublon</button>` : ''}
+        </div>`);
+      }
+
+      if (info.remainingAfter === 0) {
+        parts.push(`<div style="margin-top:0.35rem; padding:0.35rem 0.6rem; border-radius:6px; background:#fff7ed; color:#c2410c; font-size:0.75rem; font-weight:700; border:1px solid #fdba74;">
+          🟠 Stock épuisé après cette vente : il restera <strong>0 pcs</strong> en stock (en bas du seuil d'alerte de ${info.minAlert} pcs).
+        </div>`);
+      } else if (info.isBelowThreshold) {
+        parts.push(`<div style="margin-top:0.35rem; padding:0.35rem 0.6rem; border-radius:6px; background:#fffbeb; color:#b45309; font-size:0.74rem; font-weight:600; border:1px solid #fde68a;">
+          🟡 En bas du seuil après cette vente : il restera <strong>${info.remainingAfter} pcs</strong> (seuil d'alerte : ${info.minAlert} pcs).
+        </div>`);
+      } else {
+        parts.push(`<div style="margin-top:0.3rem; font-size:0.72rem; color:#15803d; font-weight:600;">
+          ✅ Reste en stock après vente : ${info.remainingAfter} pcs (sur ${info.stockAvailable})
+        </div>`);
+      }
+
+      return parts.join('');
+    }
+
+    function renderGlobalStockErrorBanner(bannerEl, analysis) {
+      if (!bannerEl) return;
+      if (analysis.overStockErrors.length > 0 || analysis.hasInvalidQty) {
+        const items = [...analysis.overStockErrors];
+        if (analysis.hasInvalidQty) items.push('Au moins une ligne a une quantité invalide (minimum 1 pièce).');
+        bannerEl.style.display = 'block';
+        bannerEl.innerHTML = `
+          <div style="font-weight:800; margin-bottom:4px;">🚨 Validation bloquée — Stock insuffisant / En bas du seuil :</div>
+          <ul style="margin:0; padding-left:1.2rem; font-size:0.8rem; line-height:1.45;">
+            ${items.map(msg => `<li>${escSaleHtml(msg)}</li>`).join('')}
+          </ul>
+        `;
+      } else {
+        bannerEl.style.display = 'none';
+        bannerEl.innerHTML = '';
+      }
+    }
+
     // --- 🛍️ DIRECT SALES MODAL (POS / AT HOME) ---
     window.currentSaleRows = [];
 
@@ -4239,10 +4452,12 @@
         return;
       }
 
+      const firstInStock = products.find(p => (p.stock || 0) > 0) || products[0];
+
       window.currentSaleRows = [{
-        productId: products[0].id,
+        productId: firstInStock.id,
         quantity: 1,
-        unitPrice: products[0].isPromo ? products[0].promoPrice : products[0].salePrice
+        unitPrice: firstInStock.isPromo ? firstInStock.promoPrice : firstInStock.salePrice
       }];
 
       const curr = appData.settings.currency || 'FCFA';
@@ -4254,7 +4469,7 @@
               <div>
                 <h3 style="color:#f59e0b; margin:0;">🛍️ Enregistrer une Vente Directe (Maison / Boutique)</h3>
                 <p style="font-size:0.75rem; color:#94a3b8; margin:2px 0 0 0;">
-                  Sortie immédiate de stock, acompte et calcul automatique du reste à payer (Zoho).
+                  Sortie immédiate de stock, contrôle anti-doublon & seuil de stock automatique.
                 </p>
               </div>
               <button class="close-btn" onclick="closeModal()" style="color:#fff;">&times;</button>
@@ -4302,7 +4517,10 @@
                   </button>
                 </div>
 
-                <div id="saleRowsContainer" style="display:flex; flex-direction:column; gap:0.5rem; max-height:220px; overflow-y:auto; padding-right:4px;">
+                <div id="saleRowsContainer" style="display:flex; flex-direction:column; gap:0.55rem; max-height:290px; overflow-y:auto; padding-right:4px;">
+                </div>
+
+                <div id="saleStockErrorBanner" style="display:none; margin-top:0.75rem; background:#fef2f2; border:2px solid #ef4444; color:#991b1b; border-radius:8px; padding:0.75rem 0.9rem; font-size:0.82rem;">
                 </div>
 
                 <!-- RECAP TOTAL & ZOHO PAIEMENT -->
@@ -4323,7 +4541,7 @@
                       💵 Montant Payé / Encaissé Tout de Suite (${curr}) *
                     </label>
                     <div style="display:flex; gap:0.5rem; align-items:center; margin-bottom:0.5rem; flex-wrap:wrap;">
-                      <input type="number" id="sale_amount_paid" min="0" required oninput="calculateSaleTotals()" 
+                      <input type="number" id="sale_amount_paid" min="0" required oninput="this.dataset.modified='true'; calculateSaleTotals(false)" 
                              style="width:180px; padding:0.55rem; font-size:1.1rem; font-weight:800; color:#15803d; border:2px solid #10b981; border-radius:6px;" />
                       <button type="button" onclick="setQuickSalePaid('FULL')" class="btn-sm-action" style="font-size:0.75rem; padding:0.4rem 0.6rem;">100% Tout Payé</button>
                       <button type="button" onclick="setQuickSalePaid('ZERO')" class="btn-sm-action" style="font-size:0.75rem; padding:0.4rem 0.6rem; background:#fee2e2; color:#b91c1c;">0 F (À Crédit)</button>
@@ -4358,7 +4576,7 @@
 
               <div class="modal-foot" style="flex-shrink:0;">
                 <button type="button" class="btn-secondary" onclick="closeModal()">Annuler</button>
-                <button type="submit" class="btn-primary-modal" style="background:#10b981; font-weight:800; font-size:0.95rem;">
+                <button type="submit" id="btnSubmitDirectSale" class="btn-primary-modal" style="background:#10b981; font-weight:800; font-size:0.95rem;">
                   ✅ Valider la Vente & Encaisser
                 </button>
               </div>
@@ -4373,60 +4591,157 @@
     function renderSaleRows() {
       const container = document.getElementById('saleRowsContainer');
       if (!container) return;
-      const products = appData.products || [];
+      const products = getAvailableSaleProducts(window.currentSaleRows);
       const curr = appData.settings.currency || 'FCFA';
+      const analysis = computeRowsStockAnalysis(window.currentSaleRows);
 
       container.innerHTML = window.currentSaleRows.map((row, idx) => {
-        const prod = products.find(p => p.id === row.productId) || products[0];
-        const unitPrice = row.unitPrice !== undefined ? row.unitPrice : (prod.isPromo ? prod.promoPrice : prod.salePrice);
-        const lineTotal = (row.quantity || 1) * unitPrice;
+        const prod = products.find(p => p.id === parseInt(row.productId, 10)) || products[0];
+        const unitPrice = row.unitPrice !== undefined ? row.unitPrice : (prod ? (prod.isPromo ? prod.promoPrice : prod.salePrice) : 0);
+        const qtyVal = row.quantity === '' ? '' : (Number(row.quantity) || 0);
+        const lineTotal = (Number(row.quantity) || 0) * (Number(unitPrice) || 0);
+        const info = analysis.usageByProduct[parseInt(row.productId, 10)];
+        const isRowError = (!Number.isFinite(Number(row.quantity)) || Number(row.quantity) < 1) || (info && info.isOverStock);
+        const isRowWarn = !isRowError && info && info.isDuplicate;
+        const cardStyle = isRowError
+          ? 'background:#fef2f2; border:2px solid #ef4444;'
+          : (isRowWarn ? 'background:#fffbeb; border:1.5px solid #f59e0b;' : 'background:#fff; border:1px solid #cbd5e1;');
+        const otherUsedForCurrent = getOtherRowsUsedQty(window.currentSaleRows, idx, row.productId);
+        const maxForThisInput = Math.max(1, (prod ? (prod.stock || 0) : 0) - otherUsedForCurrent);
 
         return `
-          <div style="display:grid; grid-template-columns:2.5fr 1fr 1.3fr 1.3fr auto; gap:0.5rem; align-items:center; background:#fff; padding:0.5rem 0.75rem; border:1px solid #cbd5e1; border-radius:6px;">
-            <div>
-              <label style="display:block; font-size:0.7rem; color:#64748b; font-weight:600;">Article sélectionné</label>
-              <select onchange="updateSaleRowProduct(${idx}, this.value)" style="width:100%; padding:0.45rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem; font-weight:600;">
-                ${products.map(p => `
-                  <option value="${p.id}" ${p.id === row.productId ? 'selected' : ''}>
-                    ${p.name} (Stock: ${p.stock} pcs)
-                  </option>
-                `).join('')}
-              </select>
-            </div>
+          <div id="sale_row_card_${idx}" style="${cardStyle} padding:0.55rem 0.75rem; border-radius:6px;">
+            <div style="display:grid; grid-template-columns:2.5fr 1fr 1.3fr 1.3fr auto; gap:0.5rem; align-items:center;">
+              <div>
+                <label style="display:block; font-size:0.7rem; color:#64748b; font-weight:600;">Article sélectionné</label>
+                <select id="sale_row_select_${idx}" onchange="updateSaleRowProduct(${idx}, this.value)" style="width:100%; padding:0.45rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem; font-weight:600;">
+                  ${products.map(p => {
+                    const otherUsed = getOtherRowsUsedQty(window.currentSaleRows, idx, p.id);
+                    const availTotal = p.stock || 0;
+                    const dispoForRow = availTotal - otherUsed;
+                    const isSelected = p.id === parseInt(row.productId, 10);
+                    const isDisabled = !isSelected && dispoForRow <= 0;
+                    return `
+                      <option value="${p.id}" ${isSelected ? 'selected' : ''} ${isDisabled ? 'disabled' : ''}>
+                        ${escSaleHtml(buildProductOptionLabel(p, availTotal, otherUsed))}
+                      </option>
+                    `;
+                  }).join('')}
+                </select>
+              </div>
 
-            <div>
-              <label style="display:block; font-size:0.7rem; color:#64748b; font-weight:600;">Quantité</label>
-              <input type="number" min="1" value="${row.quantity || 1}" oninput="updateSaleRowField(${idx}, 'quantity', this.value)" style="width:100%; padding:0.45rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.85rem; font-weight:700; color:#2563eb;" />
-            </div>
+              <div>
+                <label style="display:block; font-size:0.7rem; color:#64748b; font-weight:600;">Quantité</label>
+                <input id="sale_row_qty_${idx}" type="number" min="1" max="${maxForThisInput}" value="${qtyVal}" oninput="updateSaleRowField(${idx}, 'quantity', this.value)" style="width:100%; padding:0.45rem; border:1px solid ${isRowError ? '#ef4444' : '#cbd5e1'}; border-radius:4px; font-size:0.85rem; font-weight:700; color:${isRowError ? '#b91c1c' : '#2563eb'};" />
+              </div>
 
-            <div>
-              <label style="display:block; font-size:0.7rem; color:#64748b; font-weight:600;">Prix Unitaire (${curr})</label>
-              <input type="number" min="0" value="${unitPrice}" oninput="updateSaleRowField(${idx}, 'unitPrice', this.value)" style="width:100%; padding:0.45rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.85rem; font-weight:600;" />
-            </div>
+              <div>
+                <label style="display:block; font-size:0.7rem; color:#64748b; font-weight:600;">Prix Unitaire (${curr})</label>
+                <input type="number" min="0" value="${unitPrice}" oninput="updateSaleRowField(${idx}, 'unitPrice', this.value)" style="width:100%; padding:0.45rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.85rem; font-weight:600;" />
+              </div>
 
-            <div>
-              <label style="display:block; font-size:0.7rem; color:#64748b; font-weight:600;">Total Ligne</label>
-              <div style="padding:0.45rem 0; font-weight:700; color:#0f172a; font-size:0.88rem;">${lineTotal.toLocaleString('fr-FR')} ${curr}</div>
-            </div>
+              <div>
+                <label style="display:block; font-size:0.7rem; color:#64748b; font-weight:600;">Total Ligne</label>
+                <div id="sale_row_total_${idx}" style="padding:0.45rem 0; font-weight:700; color:#0f172a; font-size:0.88rem;">${lineTotal.toLocaleString('fr-FR')} ${curr}</div>
+              </div>
 
-            <div style="text-align:right; padding-top:0.8rem;">
-              ${window.currentSaleRows.length > 1 ? `
-                <button type="button" onclick="removeSaleRow(${idx})" style="background:#fee2e2; color:#b91c1c; border:none; border-radius:4px; width:28px; height:28px; cursor:pointer;" title="Retirer">✕</button>
-              ` : `<div style="width:28px;"></div>`}
+              <div style="text-align:right; padding-top:0.8rem;">
+                ${window.currentSaleRows.length > 1 ? `
+                  <button type="button" onclick="removeSaleRow(${idx})" style="background:#fee2e2; color:#b91c1c; border:none; border-radius:4px; width:28px; height:28px; cursor:pointer;" title="Retirer">✕</button>
+                ` : `<div style="width:28px;"></div>`}
+              </div>
+            </div>
+            <div id="sale_row_alert_${idx}">
+              ${renderRowStockFeedbackHtml(row, idx, analysis, 'removeSaleRow')}
             </div>
           </div>
         `;
       }).join('');
 
+      syncDirectSaleValidationUI(analysis);
       calculateSaleTotals(true);
     }
 
+    function syncDirectSaleValidationUI(analysis) {
+      const products = getAvailableSaleProducts(window.currentSaleRows);
+      const curr = appData.settings.currency || 'FCFA';
+
+      window.currentSaleRows.forEach((row, idx) => {
+        const pid = parseInt(row.productId, 10);
+        const prod = products.find(p => p.id === pid);
+        const qty = Number(row.quantity) || 0;
+        const lineTotal = qty * (Number(row.unitPrice) || 0);
+        const info = analysis.usageByProduct[pid];
+        const isRowError = (!Number.isFinite(Number(row.quantity)) || Number(row.quantity) < 1) || (info && info.isOverStock);
+        const isRowWarn = !isRowError && info && info.isDuplicate;
+
+        const totalEl = document.getElementById(`sale_row_total_${idx}`);
+        if (totalEl) totalEl.textContent = `${lineTotal.toLocaleString('fr-FR')} ${curr}`;
+
+        const cardEl = document.getElementById(`sale_row_card_${idx}`);
+        if (cardEl) {
+          cardEl.style.background = isRowError ? '#fef2f2' : (isRowWarn ? '#fffbeb' : '#fff');
+          cardEl.style.border = isRowError ? '2px solid #ef4444' : (isRowWarn ? '1.5px solid #f59e0b' : '1px solid #cbd5e1');
+        }
+
+        const qtyEl = document.getElementById(`sale_row_qty_${idx}`);
+        if (qtyEl) {
+          const otherUsed = getOtherRowsUsedQty(window.currentSaleRows, idx, pid);
+          qtyEl.max = Math.max(1, (prod ? (prod.stock || 0) : 0) - otherUsed);
+          qtyEl.style.borderColor = isRowError ? '#ef4444' : '#cbd5e1';
+          qtyEl.style.color = isRowError ? '#b91c1c' : '#2563eb';
+        }
+
+        const alertEl = document.getElementById(`sale_row_alert_${idx}`);
+        if (alertEl) {
+          alertEl.innerHTML = renderRowStockFeedbackHtml(row, idx, analysis, 'removeSaleRow');
+        }
+
+        const selectEl = document.getElementById(`sale_row_select_${idx}`);
+        if (selectEl) {
+          Array.from(selectEl.options).forEach(opt => {
+            const optPid = parseInt(opt.value, 10);
+            const optProd = products.find(p => p.id === optPid);
+            if (!optProd) return;
+            const otherUsed = getOtherRowsUsedQty(window.currentSaleRows, idx, optPid);
+            const availTotal = optProd.stock || 0;
+            const dispoForRow = availTotal - otherUsed;
+            opt.textContent = buildProductOptionLabel(optProd, availTotal, otherUsed);
+            opt.disabled = (optPid !== pid) && (dispoForRow <= 0);
+          });
+        }
+      });
+
+      renderGlobalStockErrorBanner(document.getElementById('saleStockErrorBanner'), analysis);
+
+      const submitBtn = document.getElementById('btnSubmitDirectSale');
+      if (submitBtn) {
+        if (analysis.hasBlockingError) {
+          submitBtn.disabled = true;
+          submitBtn.style.background = '#dc2626';
+          submitBtn.style.opacity = '0.75';
+          submitBtn.style.cursor = 'not-allowed';
+          submitBtn.textContent = '🚫 Stock insuffisant — Corrigez les quantités';
+        } else {
+          submitBtn.disabled = false;
+          submitBtn.style.background = '#10b981';
+          submitBtn.style.opacity = '1';
+          submitBtn.style.cursor = 'pointer';
+          submitBtn.textContent = '✅ Valider la Vente & Encaisser';
+        }
+      }
+    }
+
     function addSaleRow() {
-      const products = appData.products || [];
+      const nextProd = pickNextAvailableProduct(window.currentSaleRows);
+      if (!nextProd) {
+        showToast('⚠️ Stock épuisé : tous vos articles disponibles sont déjà entièrement pris dans cette vente !');
+        return;
+      }
       window.currentSaleRows.push({
-        productId: products[0] ? products[0].id : 1,
+        productId: nextProd.id,
         quantity: 1,
-        unitPrice: products[0] ? (products[0].isPromo ? products[0].promoPrice : products[0].salePrice) : 3000
+        unitPrice: nextProd.isPromo ? nextProd.promoPrice : nextProd.salePrice
       });
       renderSaleRows();
     }
@@ -4438,25 +4753,41 @@
     }
 
     function updateSaleRowProduct(idx, prodId) {
-      const pId = parseInt(prodId);
+      const pId = parseInt(prodId, 10);
       const prod = (appData.products || []).find(p => p.id === pId);
       if (prod) {
+        const otherUsed = getOtherRowsUsedQty(window.currentSaleRows, idx, pId);
+        const remaining = (prod.stock || 0) - otherUsed;
         window.currentSaleRows[idx].productId = pId;
         window.currentSaleRows[idx].unitPrice = prod.isPromo ? prod.promoPrice : prod.salePrice;
+        if (remaining > 0 && (Number(window.currentSaleRows[idx].quantity) || 1) > remaining) {
+          window.currentSaleRows[idx].quantity = remaining;
+        }
       }
       renderSaleRows();
     }
 
     function updateSaleRowField(idx, field, val) {
-      window.currentSaleRows[idx][field] = parseFloat(val) || 0;
-      calculateSaleTotals(false);
+      if (field === 'quantity') {
+        if (val === '') {
+          window.currentSaleRows[idx].quantity = '';
+        } else {
+          const parsed = parseInt(val, 10);
+          window.currentSaleRows[idx].quantity = isNaN(parsed) ? 0 : parsed;
+        }
+      } else {
+        window.currentSaleRows[idx][field] = parseFloat(val) || 0;
+      }
+      const analysis = computeRowsStockAnalysis(window.currentSaleRows);
+      syncDirectSaleValidationUI(analysis);
+      calculateSaleTotals(true);
     }
 
     function toggleSaleDeliveryFee() {
       const mode = document.getElementById('sale_delivery_mode')?.value;
       const feeRow = document.getElementById('saleDeliveryFeeRow');
       if (feeRow) feeRow.style.display = mode === 'LIVRAISON_DOMICILE' ? 'block' : 'none';
-      calculateSaleTotals();
+      calculateSaleTotals(true);
     }
 
     function calculateSaleTotals(setDefaultPaid = false) {
@@ -4465,8 +4796,8 @@
       let totalQty = 0;
 
       (window.currentSaleRows || []).forEach(r => {
-        const qty = r.quantity || 1;
-        const price = r.unitPrice || 0;
+        const qty = Number(r.quantity) || 0;
+        const price = Number(r.unitPrice) || 0;
         totalQty += qty;
         totalItems += (qty * price);
       });
@@ -4510,7 +4841,7 @@
     function setQuickSalePaid(type) {
       let totalItems = 0;
       (window.currentSaleRows || []).forEach(r => {
-        totalItems += ((r.quantity || 1) * (r.unitPrice || 0));
+        totalItems += ((Number(r.quantity) || 0) * (Number(r.unitPrice) || 0));
       });
       const mode = document.getElementById('sale_delivery_mode')?.value;
       const feeInput = document.getElementById('sale_delivery_fee');
@@ -4528,7 +4859,14 @@
 
     async function handleSaveDirectSale(e) {
       e.preventDefault();
-      const submitBtn = e.target.querySelector('button[type="submit"]');
+      const analysis = computeRowsStockAnalysis(window.currentSaleRows);
+      if (analysis.hasBlockingError) {
+        syncDirectSaleValidationUI(analysis);
+        alert('🚨 Impossible de valider la vente !\n\n' + analysis.overStockErrors.join('\n') + (analysis.hasInvalidQty ? '\nVeuillez saisir une quantité valide (minimum 1).' : ''));
+        return;
+      }
+
+      const submitBtn = document.getElementById('btnSubmitDirectSale') || e.target.querySelector('button[type="submit"]');
       if (submitBtn) {
         if (submitBtn.disabled) return;
         submitBtn.disabled = true;
@@ -4544,12 +4882,12 @@
 
       const products = appData.products || [];
       const items = window.currentSaleRows.map(r => {
-        const prod = products.find(p => p.id === r.productId);
+        const prod = products.find(p => p.id === parseInt(r.productId, 10));
         return {
-          productId: r.productId,
+          productId: parseInt(r.productId, 10),
           productName: prod ? prod.name : 'Article',
-          quantity: r.quantity || 1,
-          unitPrice: r.unitPrice || 0
+          quantity: parseInt(r.quantity, 10) || 1,
+          unitPrice: parseFloat(r.unitPrice) || 0
         };
       });
 
@@ -4586,9 +4924,17 @@
           if (currentView === 'DEBTS' && order.remainingAmount > 0) switchView('DEBTS');
           else switchView('ORDERS');
         } else {
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = '✅ Valider la Vente & Encaisser';
+          }
           alert('Erreur: ' + (json.error || 'Impossible d\'enregistrer la vente.'));
         }
       } catch (err) {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = '✅ Valider la Vente & Encaisser';
+        }
         alert('Erreur réseau : ' + err.message);
       }
     }
@@ -4816,88 +5162,214 @@
     // --- ✏️ EDIT ORDER ITEMS MODAL ---
     window.editingOrderItems = [];
     window.editingOrderId = null;
+    window.editingOrderOriginalQty = {};
 
     function openEditOrderItemsModal(orderId) {
       const o = (appData.orders || []).find(ord => ord.id === orderId);
       if (!o) return;
       window.editingOrderId = orderId;
       window.editingOrderItems = JSON.parse(JSON.stringify(o.items || []));
+      window.editingOrderOriginalQty = {};
+      if (o.status !== 'ANNULE') {
+        (o.items || []).forEach(it => {
+          const pid = parseInt(it.productId, 10);
+          if (!Number.isNaN(pid)) {
+            window.editingOrderOriginalQty[pid] = (window.editingOrderOriginalQty[pid] || 0) + (parseInt(it.quantity, 10) || 0);
+          }
+        });
+      }
       if (window.editingOrderItems.length === 0) {
-        window.editingOrderItems = [{ productId: (appData.products[0] ? appData.products[0].id : 1), productName: 'Article', quantity: 1, unitPrice: 1000 }];
+        const firstP = pickNextAvailableProduct([], window.editingOrderOriginalQty) || (appData.products || [])[0] || { id: 1, name: 'Article', salePrice: 1000 };
+        window.editingOrderItems = [{ productId: firstP.id, productName: firstP.name, quantity: 1, unitPrice: firstP.isPromo ? firstP.promoPrice : firstP.salePrice }];
       }
       renderEditOrderItemsModal(o);
     }
 
     function renderEditOrderItemsModal(o) {
-      const products = appData.products || [];
+      const products = getAvailableSaleProducts(window.editingOrderItems);
       const curr = appData.settings.currency || 'FCFA';
+      const extraMap = window.editingOrderOriginalQty || {};
+      const analysis = computeRowsStockAnalysis(window.editingOrderItems, extraMap);
 
       let total = 0;
-      window.editingOrderItems.forEach(it => { total += (it.quantity || 1) * (it.unitPrice || 0); });
+      window.editingOrderItems.forEach(it => { total += (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0); });
 
       document.getElementById('modalContainer').innerHTML = `
         <div class="admin-modal-overlay active">
-          <div class="admin-modal-card" style="max-width:650px;">
-            <div class="modal-head" style="background:#0f172a; color:#fff;">
+          <div class="admin-modal-card" style="max-width:720px; max-height:92vh; display:flex; flex-direction:column; overflow:hidden;">
+            <div class="modal-head" style="flex-shrink:0; background:#0f172a; color:#fff;">
               <div>
                 <h3 style="color:#c59b27; margin:0;">✏️ Modifier les Articles de la Commande ${o.id}</h3>
-                <span style="font-size:0.75rem; color:#94a3b8;">Cliente : ${o.customerName}</span>
+                <span style="font-size:0.75rem; color:#94a3b8;">Cliente : ${escSaleHtml(o.customerName)} — Contrôle anti-doublon & seuil de stock actif</span>
               </div>
               <button class="close-btn" onclick="closeModal()" style="color:#fff;">&times;</button>
             </div>
 
-            <form onsubmit="handleSaveOrderItems(event, '${o.id}')" style="padding:1.25rem;">
-              <div style="margin-bottom:0.75rem; display:flex; justify-content:space-between; align-items:center;">
-                <label style="font-weight:700; font-size:0.85rem; color:#0f172a;">Liste des articles :</label>
-                <button type="button" class="btn-sm-action primary" style="font-size:0.75rem; padding:3px 8px;" onclick="addEditOrderItemRow()">+ Ajouter un article</button>
+            <form onsubmit="handleSaveOrderItems(event, '${o.id}')" style="display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden;">
+              <div class="modal-body" style="flex:1; overflow-y:auto; padding:1.25rem;">
+                <div style="margin-bottom:0.75rem; display:flex; justify-content:space-between; align-items:center;">
+                  <label style="font-weight:700; font-size:0.85rem; color:#0f172a;">Liste des articles :</label>
+                  <button type="button" class="btn-sm-action primary" style="font-size:0.75rem; padding:3px 8px;" onclick="addEditOrderItemRow()">+ Ajouter un article</button>
+                </div>
+
+                <div id="editOrderItemsList" style="display:flex; flex-direction:column; gap:0.55rem; max-height:300px; overflow-y:auto; margin-bottom:0.75rem; padding-right:4px;">
+                  ${window.editingOrderItems.map((it, idx) => {
+                    const pid = parseInt(it.productId, 10);
+                    const prod = products.find(p => p.id === pid);
+                    const availTotal = (prod ? (prod.stock || 0) : 0) + (extraMap[pid] || 0);
+                    const otherUsedCurrent = getOtherRowsUsedQty(window.editingOrderItems, idx, pid);
+                    const maxForInput = Math.max(1, availTotal - otherUsedCurrent);
+                    const info = analysis.usageByProduct[pid];
+                    const isRowError = (!Number.isFinite(Number(it.quantity)) || Number(it.quantity) < 1) || (info && info.isOverStock);
+                    const isRowWarn = !isRowError && info && info.isDuplicate;
+                    const cardStyle = isRowError
+                      ? 'background:#fef2f2; border:2px solid #ef4444;'
+                      : (isRowWarn ? 'background:#fffbeb; border:1.5px solid #f59e0b;' : 'background:#f8fafc; border:1px solid #cbd5e1;');
+                    const lineTotal = (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0);
+                    const qtyVal = it.quantity === '' ? '' : (Number(it.quantity) || 0);
+
+                    return `
+                      <div id="edit_row_card_${idx}" style="${cardStyle} padding:0.55rem; border-radius:6px;">
+                        <div style="display:grid; grid-template-columns:2.4fr 0.9fr 1.2fr 1.1fr auto; gap:0.5rem; align-items:center;">
+                          <div>
+                            <select id="edit_row_select_${idx}" onchange="updateEditOrderItemProd(${idx}, this.value)" style="width:100%; padding:0.4rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem; font-weight:600;">
+                              ${products.map(p => {
+                                const pAvail = (p.stock || 0) + (extraMap[p.id] || 0);
+                                const otherUsed = getOtherRowsUsedQty(window.editingOrderItems, idx, p.id);
+                                const dispoForRow = pAvail - otherUsed;
+                                const isSelected = p.id === pid;
+                                const isDisabled = !isSelected && dispoForRow <= 0;
+                                return `<option value="${p.id}" ${isSelected ? 'selected' : ''} ${isDisabled ? 'disabled' : ''}>${escSaleHtml(buildProductOptionLabel(p, pAvail, otherUsed))}</option>`;
+                              }).join('')}
+                            </select>
+                          </div>
+                          <div>
+                            <input id="edit_row_qty_${idx}" type="number" min="1" max="${maxForInput}" value="${qtyVal}" oninput="updateEditOrderItemField(${idx}, 'quantity', this.value)" placeholder="Qté" style="width:100%; padding:0.4rem; border:1px solid ${isRowError ? '#ef4444' : '#cbd5e1'}; border-radius:4px; font-size:0.85rem; font-weight:700; color:${isRowError ? '#b91c1c' : '#2563eb'};" />
+                          </div>
+                          <div>
+                            <input type="number" min="0" value="${it.unitPrice}" oninput="updateEditOrderItemField(${idx}, 'unitPrice', this.value)" placeholder="Prix unitaire" style="width:100%; padding:0.4rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.85rem;" />
+                          </div>
+                          <div id="edit_row_total_${idx}" style="font-weight:700; font-size:0.82rem; color:#0f172a; text-align:right;">
+                            ${lineTotal.toLocaleString('fr-FR')} ${curr}
+                          </div>
+                          <div>
+                            ${window.editingOrderItems.length > 1 ? `
+                              <button type="button" onclick="removeEditOrderItemRow(${idx})" style="background:#fee2e2; color:#b91c1c; border:none; padding:4px 7px; border-radius:4px; cursor:pointer;" title="Retirer">🗑️</button>
+                            ` : `<div style="width:28px;"></div>`}
+                          </div>
+                        </div>
+                        <div id="edit_row_alert_${idx}">
+                          ${renderRowStockFeedbackHtml(it, idx, analysis, 'removeEditOrderItemRow')}
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+
+                <div id="editOrderStockErrorBanner" style="display:none; margin-bottom:0.75rem; background:#fef2f2; border:2px solid #ef4444; color:#991b1b; border-radius:8px; padding:0.75rem 0.9rem; font-size:0.82rem;">
+                </div>
+
+                <div style="background:#f0fdf4; border:1.5px solid #86efac; border-radius:8px; padding:0.75rem; display:flex; justify-content:space-between; align-items:center;">
+                  <span style="font-weight:700; color:#166534; font-size:0.85rem;">Nouveau Total Articles :</span>
+                  <strong id="editOrderTotalPreview" style="font-size:1.25rem; color:#15803d;">${total.toLocaleString('fr-FR')} ${curr}</strong>
+                </div>
               </div>
 
-              <div id="editOrderItemsList" style="display:flex; flex-direction:column; gap:0.5rem; max-height:280px; overflow-y:auto; margin-bottom:1rem;">
-                ${window.editingOrderItems.map((it, idx) => `
-                  <div style="display:grid; grid-template-columns:2.5fr 1fr 1.2fr auto; gap:0.5rem; align-items:center; background:#f8fafc; border:1px solid #cbd5e1; padding:0.5rem; border-radius:6px;">
-                    <div>
-                      <select onchange="updateEditOrderItemProd(${idx}, this.value)" style="width:100%; padding:0.4rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.82rem; font-weight:600;">
-                        ${products.map(p => `
-                          <option value="${p.id}" ${p.id === it.productId ? 'selected' : ''}>${p.name} (Stock: ${p.stock})</option>
-                        `).join('')}
-                      </select>
-                    </div>
-                    <div>
-                      <input type="number" min="1" value="${it.quantity}" oninput="updateEditOrderItemField(${idx}, 'quantity', this.value)" placeholder="Qté" style="width:100%; padding:0.4rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.85rem; font-weight:700;" />
-                    </div>
-                    <div>
-                      <input type="number" min="0" value="${it.unitPrice}" oninput="updateEditOrderItemField(${idx}, 'unitPrice', this.value)" placeholder="Prix unitaire" style="width:100%; padding:0.4rem; border:1px solid #cbd5e1; border-radius:4px; font-size:0.85rem;" />
-                    </div>
-                    <div>
-                      <button type="button" onclick="removeEditOrderItemRow(${idx})" style="background:#fee2e2; color:#b91c1c; border:none; padding:4px 7px; border-radius:4px; cursor:pointer;" title="Retirer">🗑️</button>
-                    </div>
-                  </div>
-                `).join('')}
-              </div>
-
-              <div style="background:#f0fdf4; border:1.5px solid #86efac; border-radius:8px; padding:0.75rem; display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem;">
-                <span style="font-weight:700; color:#166534; font-size:0.85rem;">Nouveau Total Articles :</span>
-                <strong id="editOrderTotalPreview" style="font-size:1.25rem; color:#15803d;">${total.toLocaleString('fr-FR')} ${curr}</strong>
-              </div>
-
-              <div class="modal-foot" style="padding:0; display:flex; justify-content:space-between;">
+              <div class="modal-foot" style="flex-shrink:0; display:flex; justify-content:space-between;">
                 <button type="button" class="btn-secondary" onclick="closeModal()">Annuler</button>
-                <button type="submit" class="btn-primary-modal" style="background:#10b981; font-weight:800;">💾 Enregistrer & Ajuster les Stocks</button>
+                <button type="submit" id="btnSubmitEditOrderItems" class="btn-primary-modal" style="background:#10b981; font-weight:800;">💾 Enregistrer & Ajuster les Stocks</button>
               </div>
             </form>
           </div>
         </div>
       `;
+
+      syncEditOrderValidationUI(analysis);
+    }
+
+    function syncEditOrderValidationUI(analysis) {
+      const products = getAvailableSaleProducts(window.editingOrderItems);
+      const extraMap = window.editingOrderOriginalQty || {};
+      const curr = appData.settings.currency || 'FCFA';
+
+      window.editingOrderItems.forEach((it, idx) => {
+        const pid = parseInt(it.productId, 10);
+        const prod = products.find(p => p.id === pid);
+        const availTotal = (prod ? (prod.stock || 0) : 0) + (extraMap[pid] || 0);
+        const qty = Number(it.quantity) || 0;
+        const lineTotal = qty * (Number(it.unitPrice) || 0);
+        const info = analysis.usageByProduct[pid];
+        const isRowError = (!Number.isFinite(Number(it.quantity)) || Number(it.quantity) < 1) || (info && info.isOverStock);
+        const isRowWarn = !isRowError && info && info.isDuplicate;
+
+        const totalEl = document.getElementById(`edit_row_total_${idx}`);
+        if (totalEl) totalEl.textContent = `${lineTotal.toLocaleString('fr-FR')} ${curr}`;
+
+        const cardEl = document.getElementById(`edit_row_card_${idx}`);
+        if (cardEl) {
+          cardEl.style.background = isRowError ? '#fef2f2' : (isRowWarn ? '#fffbeb' : '#f8fafc');
+          cardEl.style.border = isRowError ? '2px solid #ef4444' : (isRowWarn ? '1.5px solid #f59e0b' : '1px solid #cbd5e1');
+        }
+
+        const qtyEl = document.getElementById(`edit_row_qty_${idx}`);
+        if (qtyEl) {
+          const otherUsed = getOtherRowsUsedQty(window.editingOrderItems, idx, pid);
+          qtyEl.max = Math.max(1, availTotal - otherUsed);
+          qtyEl.style.borderColor = isRowError ? '#ef4444' : '#cbd5e1';
+          qtyEl.style.color = isRowError ? '#b91c1c' : '#2563eb';
+        }
+
+        const alertEl = document.getElementById(`edit_row_alert_${idx}`);
+        if (alertEl) {
+          alertEl.innerHTML = renderRowStockFeedbackHtml(it, idx, analysis, 'removeEditOrderItemRow');
+        }
+
+        const selectEl = document.getElementById(`edit_row_select_${idx}`);
+        if (selectEl) {
+          Array.from(selectEl.options).forEach(opt => {
+            const optPid = parseInt(opt.value, 10);
+            const optProd = products.find(p => p.id === optPid);
+            if (!optProd) return;
+            const pAvail = (optProd.stock || 0) + (extraMap[optPid] || 0);
+            const otherUsed = getOtherRowsUsedQty(window.editingOrderItems, idx, optPid);
+            const dispoForRow = pAvail - otherUsed;
+            opt.textContent = buildProductOptionLabel(optProd, pAvail, otherUsed);
+            opt.disabled = (optPid !== pid) && (dispoForRow <= 0);
+          });
+        }
+      });
+
+      renderGlobalStockErrorBanner(document.getElementById('editOrderStockErrorBanner'), analysis);
+
+      const submitBtn = document.getElementById('btnSubmitEditOrderItems');
+      if (submitBtn) {
+        if (analysis.hasBlockingError) {
+          submitBtn.disabled = true;
+          submitBtn.style.background = '#dc2626';
+          submitBtn.style.opacity = '0.75';
+          submitBtn.style.cursor = 'not-allowed';
+          submitBtn.textContent = '🚫 Stock insuffisant — Corrigez les quantités';
+        } else {
+          submitBtn.disabled = false;
+          submitBtn.style.background = '#10b981';
+          submitBtn.style.opacity = '1';
+          submitBtn.style.cursor = 'pointer';
+          submitBtn.textContent = '💾 Enregistrer & Ajuster les Stocks';
+        }
+      }
     }
 
     function addEditOrderItemRow() {
-      const products = appData.products || [];
-      const p = products[0] || { id: 1, name: 'Article', salePrice: 1000 };
+      const nextProd = pickNextAvailableProduct(window.editingOrderItems, window.editingOrderOriginalQty || {});
+      if (!nextProd) {
+        showToast('⚠️ Stock épuisé : tous vos articles disponibles sont déjà entièrement pris dans cette commande !');
+        return;
+      }
       window.editingOrderItems.push({
-        productId: p.id,
-        productName: p.name,
+        productId: nextProd.id,
+        productName: nextProd.name,
         quantity: 1,
-        unitPrice: p.isPromo ? p.promoPrice : p.salePrice
+        unitPrice: nextProd.isPromo ? nextProd.promoPrice : nextProd.salePrice
       });
       const o = (appData.orders || []).find(ord => ord.id === window.editingOrderId);
       if (o) renderEditOrderItemsModal(o);
@@ -4911,39 +5383,71 @@
     }
 
     function updateEditOrderItemProd(idx, prodId) {
-      const pId = parseInt(prodId);
+      const pId = parseInt(prodId, 10);
       const p = (appData.products || []).find(prod => prod.id === pId);
       if (p) {
+        const extraMap = window.editingOrderOriginalQty || {};
+        const avail = (p.stock || 0) + (extraMap[pId] || 0);
+        const otherUsed = getOtherRowsUsedQty(window.editingOrderItems, idx, pId);
+        const remaining = avail - otherUsed;
         window.editingOrderItems[idx].productId = pId;
         window.editingOrderItems[idx].productName = p.name;
         window.editingOrderItems[idx].unitPrice = p.isPromo ? p.promoPrice : p.salePrice;
+        if (remaining > 0 && (Number(window.editingOrderItems[idx].quantity) || 1) > remaining) {
+          window.editingOrderItems[idx].quantity = remaining;
+        }
       }
       const o = (appData.orders || []).find(ord => ord.id === window.editingOrderId);
       if (o) renderEditOrderItemsModal(o);
     }
 
     function updateEditOrderItemField(idx, field, val) {
-      if (field === 'quantity') window.editingOrderItems[idx].quantity = parseInt(val) || 1;
-      else if (field === 'unitPrice') window.editingOrderItems[idx].unitPrice = parseFloat(val) || 0;
+      if (field === 'quantity') {
+        if (val === '') {
+          window.editingOrderItems[idx].quantity = '';
+        } else {
+          const parsed = parseInt(val, 10);
+          window.editingOrderItems[idx].quantity = isNaN(parsed) ? 0 : parsed;
+        }
+      } else if (field === 'unitPrice') {
+        window.editingOrderItems[idx].unitPrice = parseFloat(val) || 0;
+      }
       let total = 0;
-      window.editingOrderItems.forEach(it => { total += (it.quantity || 1) * (it.unitPrice || 0); });
+      window.editingOrderItems.forEach(it => { total += (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0); });
       const prev = document.getElementById('editOrderTotalPreview');
       const curr = appData.settings.currency || 'FCFA';
       if (prev) prev.textContent = total.toLocaleString('fr-FR') + ' ' + curr;
+
+      const analysis = computeRowsStockAnalysis(window.editingOrderItems, window.editingOrderOriginalQty || {});
+      syncEditOrderValidationUI(analysis);
     }
 
     async function handleSaveOrderItems(e, orderId) {
       e.preventDefault();
-      const submitBtn = e.target.querySelector('button[type="submit"]');
+      const analysis = computeRowsStockAnalysis(window.editingOrderItems, window.editingOrderOriginalQty || {});
+      if (analysis.hasBlockingError) {
+        syncEditOrderValidationUI(analysis);
+        alert('🚨 Impossible de modifier la commande !\n\n' + analysis.overStockErrors.join('\n') + (analysis.hasInvalidQty ? '\nVeuillez saisir une quantité valide (minimum 1).' : ''));
+        return;
+      }
+
+      const submitBtn = document.getElementById('btnSubmitEditOrderItems') || e.target.querySelector('button[type="submit"]');
       if (submitBtn) {
+        if (submitBtn.disabled) return;
         submitBtn.disabled = true;
         submitBtn.textContent = '⏳ Enregistrement...';
       }
+      const cleanItems = window.editingOrderItems.map(it => ({
+        ...it,
+        productId: parseInt(it.productId, 10),
+        quantity: parseInt(it.quantity, 10) || 1,
+        unitPrice: parseFloat(it.unitPrice) || 0
+      }));
       try {
         const res = await fetch('/api/orders/' + orderId, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ items: window.editingOrderItems })
+          body: JSON.stringify({ items: cleanItems })
         });
         const json = await res.json();
         if (json.success) {
@@ -4952,9 +5456,17 @@
           await loadData();
           renderView();
         } else {
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = '💾 Enregistrer & Ajuster les Stocks';
+          }
           alert('Erreur: ' + (json.error || 'Impossible de mettre à jour'));
         }
       } catch (err) {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = '💾 Enregistrer & Ajuster les Stocks';
+        }
         alert('Erreur réseau: ' + err.message);
       }
     }

@@ -887,18 +887,63 @@ const server = http.createServer(async (req, res) => {
         const prod = db.products.find(p => p.id === parseInt(item.productId));
         const unitCost = prod ? (prod.costPrice || 0) : 0;
         const unitPrice = (item.unitPrice !== undefined && item.unitPrice !== null && item.unitPrice !== '') ? parseFloat(item.unitPrice) : (prod ? (prod.isPromo ? prod.promoPrice : prod.salePrice) : 0);
-        const qty = parseInt(item.quantity) || 1;
+        const qty = parseInt(item.quantity, 10);
         return {
-          productId: item.productId,
+          productId: parseInt(item.productId),
           productName: item.productName || (prod ? prod.name : 'Article'),
           selectedSize: item.selectedSize || '',
           selectedColor: item.selectedColor || '',
-          quantity: qty,
+          quantity: isNaN(qty) ? 0 : qty,
           unitPrice: unitPrice,
           costPrice: unitCost,
-          total: unitPrice * qty
+          total: unitPrice * (isNaN(qty) ? 0 : qty)
         };
       });
+
+      // Validate quantities and cumulative stock across all rows (prevents duplicate-line over-selling)
+      if (items.length === 0) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ success: false, error: 'Veuillez ajouter au moins un article à la vente.' }));
+        return;
+      }
+      const invalidQtyItem = items.find(it => !it.quantity || it.quantity < 1);
+      if (invalidQtyItem) {
+        res.writeHead(400);
+        res.end(JSON.stringify({
+          success: false,
+          error: `Quantité invalide pour "${(invalidQtyItem.productName || 'Article').trim()}" (minimum 1 pièce).`
+        }));
+        return;
+      }
+
+      const requestedByProduct = {};
+      items.forEach(it => {
+        if (!Number.isNaN(it.productId)) {
+          requestedByProduct[it.productId] = (requestedByProduct[it.productId] || 0) + it.quantity;
+        }
+      });
+
+      const stockErrors = [];
+      Object.keys(requestedByProduct).forEach(pidStr => {
+        const pid = parseInt(pidStr, 10);
+        const reqQty = requestedByProduct[pid];
+        const prod = db.products.find(p => p.id === pid);
+        if (prod) {
+          const avail = prod.stock || 0;
+          if (reqQty > avail) {
+            stockErrors.push(`"${(prod.name || 'Article').trim()}" : ${reqQty} pcs demandées alors que seulement ${avail} pcs sont en stock`);
+          }
+        }
+      });
+
+      if (stockErrors.length > 0) {
+        res.writeHead(400);
+        res.end(JSON.stringify({
+          success: false,
+          error: 'Stock insuffisant (seuil dépassé) — ' + stockErrors.join(' ; ')
+        }));
+        return;
+      }
 
       const totalItems = items.reduce((sum, it) => sum + it.total, 0);
       const deliveryFee = parseFloat(data.deliveryFee) || 0;
@@ -1064,33 +1109,95 @@ const server = http.createServer(async (req, res) => {
 
         // If items are being updated
         if (data.items && Array.isArray(data.items)) {
-          // Revert old items stock
-          (oldOrder.items || []).forEach(it => {
-            const p = db.products.find(prod => prod.id === parseInt(it.productId));
-            if (p) p.stock = (p.stock || 0) + (parseInt(it.quantity) || 0);
-          });
+          if (data.items.length === 0) {
+            res.writeHead(400);
+            res.end(JSON.stringify({ success: false, error: 'Une commande doit contenir au moins un article.' }));
+            return;
+          }
+
           // Prepare new items
           const newItems = data.items.map(it => {
             const prod = db.products.find(p => p.id === parseInt(it.productId));
             const unitCost = prod ? (prod.costPrice || 0) : (it.costPrice || 0);
             const unitPrice = parseFloat(it.unitPrice) || 0;
-            const qty = parseInt(it.quantity) || 1;
+            const qty = parseInt(it.quantity, 10);
             return {
               productId: parseInt(it.productId),
               productName: it.productName || (prod ? prod.name : 'Article'),
               selectedSize: it.selectedSize || '',
               selectedColor: it.selectedColor || '',
-              quantity: qty,
+              quantity: isNaN(qty) ? 0 : qty,
               unitPrice: unitPrice,
               costPrice: unitCost,
-              total: unitPrice * qty
+              total: unitPrice * (isNaN(qty) ? 0 : qty)
             };
           });
-          // Deduct new items stock
+
+          const invalidQtyItem = newItems.find(it => !it.quantity || it.quantity < 1);
+          if (invalidQtyItem) {
+            res.writeHead(400);
+            res.end(JSON.stringify({
+              success: false,
+              error: `Quantité invalide pour "${(invalidQtyItem.productName || 'Article').trim()}" (minimum 1 pièce).`
+            }));
+            return;
+          }
+
+          // Compute old order quantities (only restore if order wasn't already ANNULE)
+          const oldQtyByProduct = {};
+          if (oldOrder.status !== 'ANNULE') {
+            (oldOrder.items || []).forEach(it => {
+              const pid = parseInt(it.productId);
+              if (!Number.isNaN(pid)) {
+                oldQtyByProduct[pid] = (oldQtyByProduct[pid] || 0) + (parseInt(it.quantity, 10) || 0);
+              }
+            });
+          }
+
+          // Validate cumulative new quantities against (current stock + old order qty)
+          const newQtyByProduct = {};
           newItems.forEach(it => {
-            const p = db.products.find(prod => prod.id === parseInt(it.productId));
-            if (p) p.stock = Math.max(0, (p.stock || 0) - it.quantity);
+            if (!Number.isNaN(it.productId)) {
+              newQtyByProduct[it.productId] = (newQtyByProduct[it.productId] || 0) + it.quantity;
+            }
           });
+
+          const editStockErrors = [];
+          Object.keys(newQtyByProduct).forEach(pidStr => {
+            const pid = parseInt(pidStr, 10);
+            const reqQty = newQtyByProduct[pid];
+            const prod = db.products.find(p => p.id === pid);
+            if (prod) {
+              const effectiveAvail = (prod.stock || 0) + (oldQtyByProduct[pid] || 0);
+              if (reqQty > effectiveAvail) {
+                editStockErrors.push(`"${(prod.name || 'Article').trim()}" : ${reqQty} pcs demandées alors que seulement ${effectiveAvail} pcs sont disponibles`);
+              }
+            }
+          });
+
+          if (editStockErrors.length > 0) {
+            res.writeHead(400);
+            res.end(JSON.stringify({
+              success: false,
+              error: 'Stock insuffisant (seuil dépassé) — ' + editStockErrors.join(' ; ')
+            }));
+            return;
+          }
+
+          // Revert old items stock (only if not already cancelled)
+          if (oldOrder.status !== 'ANNULE') {
+            (oldOrder.items || []).forEach(it => {
+              const p = db.products.find(prod => prod.id === parseInt(it.productId));
+              if (p) p.stock = (p.stock || 0) + (parseInt(it.quantity, 10) || 0);
+            });
+          }
+          // Deduct new items stock (only if updated order is not cancelled)
+          if (updated.status !== 'ANNULE') {
+            newItems.forEach(it => {
+              const p = db.products.find(prod => prod.id === parseInt(it.productId));
+              if (p) p.stock = Math.max(0, (p.stock || 0) - it.quantity);
+            });
+          }
           updated.items = newItems;
           const totalItems = newItems.reduce((sum, it) => sum + it.total, 0);
           updated.totalItems = totalItems;
