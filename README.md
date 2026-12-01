@@ -33,7 +33,7 @@ node server.js
 
 # 2. Accéder aux interfaces
 # Boutique cliente : http://localhost:3000
-# Espace de gestion : http://localhost:3000/admin
+# Espace de gestion : http://localhost:3000/
 ```
 
 ---
