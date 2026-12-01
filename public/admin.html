@@ -1090,7 +1090,7 @@
                           ` : ''}
                         </div>
                         <div style="display:flex; gap:4px; justify-content:flex-end; margin-top:2px;">
-                          <button class="btn-sm-action" style="padding:4px 7px; font-size:0.75rem; background:#f8fafc; color:#1e293b; border:1px solid #cbd5e1;" onclick="openOrderDetailModal('${o.id}')" title="Voir ticket / reçu">👁️ Ticket</button>
+                          <button class="btn-sm-action" style="padding:4px 7px; font-size:0.75rem; background:#dcfce7; color:#15803d; border:1px solid #86efac; font-weight:700;" onclick="openOrderDetailModal('${o.id}')" title="Voir et envoyer le ticket sur WhatsApp">💬 Ticket</button>
                           <button class="btn-sm-action" style="padding:4px 7px; font-size:0.75rem; background:#fff7ed; color:#c2410c; border:1px solid #fed7aa; font-weight:700;" onclick="openEditOrderItemsModal('${o.id}')" title="Modifier les articles et quantités">✏️</button>
                           <button class="btn-sm-action danger" style="padding:4px 7px; font-size:0.75rem;" onclick="deleteOrder('${o.id}')" title="Supprimer la commande">🗑️</button>
                         </div>
@@ -4209,8 +4209,8 @@
                             💵 Encaisser versement
                           </button>
                           <div style="display:flex; gap:3px;">
-                            <button class="btn-sm-action" style="background:#f1f5f9; color:#334155; padding:4px 7px; font-size:0.74rem; flex:1;" onclick="openOrderDetailModal('${o.id}')">
-                              👁️ Reçu
+                            <button class="btn-sm-action" style="background:#dcfce7; color:#15803d; border:1px solid #86efac; font-weight:700; padding:4px 7px; font-size:0.74rem; flex:1;" onclick="openOrderDetailModal('${o.id}')" title="Ouvrir le ticket et envoyer sur WhatsApp">
+                              💬 Ticket WA
                             </button>
                             <button class="btn-sm-action" style="background:#fff7ed; color:#c2410c; border:1px solid #fed7aa; font-weight:700; padding:4px 8px; font-size:0.74rem;" onclick="openEditOrderItemsModal('${o.id}')" title="Modifier les articles et quantités">
                               ✏️
@@ -4916,13 +4916,16 @@
           closeModal();
           const order = json.order;
           if (order.remainingAmount > 0) {
-            showToast(`✅ Vente ${order.id} enregistrée ! Acompte : ${order.amountPaid} F | Dette enregistrée : ${order.remainingAmount} F`);
+            showToast(`✅ Vente ${order.id} enregistrée ! Acompte : ${order.amountPaid} F | Reste dû : ${order.remainingAmount} F`);
           } else {
             showToast(`✅ Vente ${order.id} enregistrée et payée à 100% ! (${order.totalOrder} F)`);
           }
           await loadData();
           if (currentView === 'DEBTS' && order.remainingAmount > 0) switchView('DEBTS');
           else switchView('ORDERS');
+          // Auto-open the ready-to-send WhatsApp ticket / invoice!
+          const lastPay = (order.payments && order.payments.length > 0) ? order.payments[order.payments.length - 1] : null;
+          openOrderDetailModal(order.id, { justCreated: true, latestPayment: lastPay, orderFallback: order });
         } else {
           if (submitBtn) {
             submitBtn.disabled = false;
@@ -4946,64 +4949,68 @@
       const curr = appData.settings.currency || 'FCFA';
       const remaining = o.remainingAmount !== undefined ? o.remainingAmount : (o.paymentStatus !== 'PAYE' ? o.totalOrder : 0);
       const paid = o.amountPaid || (o.totalOrder - remaining);
+      const nextTrancheNum = (o.payments ? o.payments.length : 0) + 1;
 
       document.getElementById('modalContainer').innerHTML = `
         <div class="admin-modal-overlay active">
-          <div class="admin-modal-card" style="max-width:500px;">
-            <div class="modal-head" style="background:#0f172a; color:#fff;">
+          <div class="admin-modal-card" style="max-width:520px; max-height:92vh; display:flex; flex-direction:column; overflow:hidden;">
+            <div class="modal-head" style="flex-shrink:0; background:#0f172a; color:#fff;">
               <div>
-                <h3 style="color:#10b981; margin:0;">💵 Encaisser un Versement (Règlement Dette)</h3>
-                <span style="font-size:0.75rem; color:#94a3b8;">Commande ${o.id} - ${o.customerName}</span>
+                <h3 style="color:#10b981; margin:0;">💵 Encaisser un Versement (Tranche #${nextTrancheNum})</h3>
+                <span style="font-size:0.75rem; color:#94a3b8;">Facture ${o.id} - ${escSaleHtml(o.customerName)}</span>
               </div>
               <button class="close-btn" onclick="closeModal()" style="color:#fff;">&times;</button>
             </div>
 
-            <form onsubmit="handleSavePayment(event, '${o.id}')" style="padding:1.25rem;">
-              <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:0.85rem; margin-bottom:1rem;">
-                <div style="display:flex; justify-content:space-between; margin-bottom:0.35rem;">
-                  <span style="color:#64748b; font-size:0.85rem;">Total Commande :</span>
-                  <strong>${(o.totalOrder || 0).toLocaleString('fr-FR')} ${curr}</strong>
+            <form onsubmit="handleSavePayment(event, '${o.id}')" style="display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden;">
+              <div class="modal-body" style="flex:1; overflow-y:auto; padding:1.25rem;">
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:0.85rem; margin-bottom:1rem;">
+                  <div style="display:flex; justify-content:space-between; margin-bottom:0.35rem;">
+                    <span style="color:#64748b; font-size:0.85rem;">Total Facture :</span>
+                    <strong>${(o.totalOrder || 0).toLocaleString('fr-FR')} ${curr}</strong>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; margin-bottom:0.35rem;">
+                    <span style="color:#64748b; font-size:0.85rem;">Déjà Encaissé :</span>
+                    <strong style="color:#15803d;">+ ${paid.toLocaleString('fr-FR')} ${curr}</strong>
+                  </div>
+                  <div style="display:flex; justify-content:space-between; border-top:1px dashed #cbd5e1; padding-top:0.4rem;">
+                    <span style="color:#b91c1c; font-weight:700; font-size:0.9rem;">Reste Dû Actuel :</span>
+                    <strong style="color:#b91c1c; font-size:1.15rem;">${remaining.toLocaleString('fr-FR')} ${curr}</strong>
+                  </div>
                 </div>
-                <div style="display:flex; justify-content:space-between; margin-bottom:0.35rem;">
-                  <span style="color:#64748b; font-size:0.85rem;">Déjà Encaissé :</span>
-                  <strong style="color:#15803d;">+ ${paid.toLocaleString('fr-FR')} ${curr}</strong>
+
+                <div style="margin-bottom:0.85rem;">
+                  <label style="display:block; font-weight:700; font-size:0.85rem; color:#0f172a; margin-bottom:0.35rem;">
+                    Montant versé aujourd'hui (${curr}) *
+                  </label>
+                  <input type="number" id="pay_amount" required min="1" max="${remaining}" value="${remaining}"
+                         oninput="updatePaymentRemainingPreview(${remaining})"
+                         style="width:100%; padding:0.6rem; font-size:1.15rem; font-weight:800; color:#15803d; border:2px solid #10b981; border-radius:6px;" />
+                  <div id="payRemainingLivePreview" style="margin-top:0.45rem; padding:0.45rem 0.65rem; border-radius:6px; background:#dcfce7; color:#15803d; font-size:0.8rem; font-weight:700;">
+                    🎉 Après ce versement : Facture SOLDÉE à 100% (Reste : 0 ${curr}) — Ticket final prêt pour WhatsApp !
+                  </div>
                 </div>
-                <div style="display:flex; justify-content:space-between; border-top:1px dashed #cbd5e1; padding-top:0.4rem;">
-                  <span style="color:#b91c1c; font-weight:700; font-size:0.9rem;">Reste Dû Actuel :</span>
-                  <strong style="color:#b91c1c; font-size:1.15rem;">${remaining.toLocaleString('fr-FR')} ${curr}</strong>
+
+                <div style="margin-bottom:0.85rem;">
+                  <label style="display:block; font-size:0.75rem; color:#64748b; font-weight:600; margin-bottom:0.25rem;">Moyen de Paiement</label>
+                  <select id="pay_method" style="width:100%; padding:0.5rem; border:1px solid #cbd5e1; border-radius:6px; font-size:0.85rem;">
+                    <option value="ESPECES">💵 Espèces (Entrée dans le Journal de Caisse)</option>
+                    <option value="TMONEY">📱 TMoney</option>
+                    <option value="FLOOZ">📱 Flooz</option>
+                    <option value="VIREMENT">🏦 Virement / Carte</option>
+                  </select>
+                </div>
+
+                <div style="margin-bottom:0.5rem;">
+                  <label style="display:block; font-size:0.75rem; color:#64748b; font-weight:600; margin-bottom:0.25rem;">Note / Commentaire (facultatif)</label>
+                  <input type="text" id="pay_note" placeholder="Ex: Paiement tranche #${nextTrancheNum}, en espèces..." style="width:100%; padding:0.5rem; border:1px solid #cbd5e1; border-radius:6px; font-size:0.85rem;" />
                 </div>
               </div>
 
-              <div style="margin-bottom:0.85rem;">
-                <label style="display:block; font-weight:700; font-size:0.85rem; color:#0f172a; margin-bottom:0.35rem;">
-                  Montant versé aujourd'hui (${curr}) *
-                </label>
-                <input type="number" id="pay_amount" required min="1" max="${remaining}" value="${remaining}" 
-                       style="width:100%; padding:0.6rem; font-size:1.15rem; font-weight:800; color:#15803d; border:2px solid #10b981; border-radius:6px;" />
-                <div style="font-size:0.75rem; color:#64748b; margin-top:3px;">
-                  Par défaut le solde complet (${remaining} ${curr}), ou saisissez un acompte partiel.
-                </div>
-              </div>
-
-              <div style="margin-bottom:0.85rem;">
-                <label style="display:block; font-size:0.75rem; color:#64748b; font-weight:600; margin-bottom:0.25rem;">Moyen de Paiement</label>
-                <select id="pay_method" style="width:100%; padding:0.5rem; border:1px solid #cbd5e1; border-radius:6px; font-size:0.85rem;">
-                  <option value="ESPECES">💵 Espèces (Entrée dans le Journal de Caisse)</option>
-                  <option value="TMONEY">📱 TMoney</option>
-                  <option value="FLOOZ">📱 Flooz</option>
-                  <option value="VIREMENT">🏦 Virement / Carte</option>
-                </select>
-              </div>
-
-              <div style="margin-bottom:1.25rem;">
-                <label style="display:block; font-size:0.75rem; color:#64748b; font-weight:600; margin-bottom:0.25rem;">Note / Commentaire (facultatif)</label>
-                <input type="text" id="pay_note" placeholder="Ex: Paiement 2ème tranche, en espèces..." style="width:100%; padding:0.5rem; border:1px solid #cbd5e1; border-radius:6px; font-size:0.85rem;" />
-              </div>
-
-              <div class="modal-foot" style="padding:0; margin-top:1rem;">
+              <div class="modal-foot" style="flex-shrink:0;">
                 <button type="button" class="btn-secondary" onclick="closeModal()">Annuler</button>
-                <button type="submit" class="btn-primary-modal" style="background:#10b981; font-weight:800;">
-                  ✅ Encaisser & Mettre à Jour la Caisse
+                <button type="submit" id="btnSubmitRecordPayment" class="btn-primary-modal" style="background:#10b981; font-weight:800;">
+                  ✅ Encaisser & Générer le Ticket WhatsApp
                 </button>
               </div>
             </form>
@@ -5012,9 +5019,31 @@
       `;
     }
 
+    function updatePaymentRemainingPreview(currentRemaining) {
+      const box = document.getElementById('payRemainingLivePreview');
+      const input = document.getElementById('pay_amount');
+      if (!box || !input) return;
+      const curr = appData.settings.currency || 'FCFA';
+      const val = parseFloat(input.value) || 0;
+      const nextRem = Math.max(0, currentRemaining - val);
+      if (val <= 0) {
+        box.style.background = '#fee2e2';
+        box.style.color = '#b91c1c';
+        box.textContent = '⚠️ Saisissez un montant supérieur à 0.';
+      } else if (nextRem === 0) {
+        box.style.background = '#dcfce7';
+        box.style.color = '#15803d';
+        box.textContent = `🎉 Après ce versement : Facture SOLDÉE à 100% (Reste : 0 ${curr}) — Ticket final prêt pour WhatsApp !`;
+      } else {
+        box.style.background = '#fef3c7';
+        box.style.color = '#b45309';
+        box.textContent = `⏳ Après ce versement : il restera ${nextRem.toLocaleString('fr-FR')} ${curr} à payer — Ticket mis à jour prêt pour WhatsApp !`;
+      }
+    }
+
     async function handleSavePayment(e, orderId) {
       e.preventDefault();
-      const submitBtn = e.target.querySelector('button[type="submit"]');
+      const submitBtn = document.getElementById('btnSubmitRecordPayment') || e.target.querySelector('button[type="submit"]');
       if (submitBtn) {
         if (submitBtn.disabled) return;
         submitBtn.disabled = true;
@@ -5040,52 +5069,623 @@
           closeModal();
           const o = json.order;
           if (o.remainingAmount === 0) {
-            showToast(`🎉 Dette ${o.id} entièrement soldée ! (+ ${amount} F en caisse)`);
+            showToast(`🎉 Facture ${o.id} entièrement soldée ! (+ ${amount} F en caisse)`);
           } else {
             showToast(`✅ Versement de ${amount} F enregistré ! Nouveau reste dû : ${o.remainingAmount} F`);
           }
           await loadData();
           if (currentView === 'DEBTS') switchView('DEBTS');
           else if (currentView === 'ORDERS') switchView('ORDERS');
+          // Auto-open the updated WhatsApp ticket showing this installment & remaining/paid status!
+          const lastPay = (o.payments && o.payments.length > 0) ? o.payments[o.payments.length - 1] : null;
+          openOrderDetailModal(o.id, { justPaidAmount: amount, latestPayment: lastPay, orderFallback: o });
         } else {
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = '✅ Encaisser & Générer le Ticket WhatsApp';
+          }
           alert('Erreur: ' + (json.error || 'Impossible d\'enregistrer le paiement.'));
         }
       } catch (err) {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = '✅ Encaisser & Générer le Ticket WhatsApp';
+        }
         alert('Erreur réseau: ' + err.message);
       }
     }
 
-    // --- 🧾 ORDER RECEIPT / DETAIL MODAL ---
-    function openOrderDetailModal(orderId) {
-      const o = (appData.orders || []).find(ord => ord.id === orderId);
+    // --- 💬 WHATSAPP TICKET & VISUAL PNG RECEIPT ENGINE ---
+    window._activeReceiptOpts = {};
+
+    function formatWhatsAppPhoneNumber(rawPhone) {
+      let digits = String(rawPhone || '').replace(/[^0-9]/g, '');
+      if (!digits) return '';
+      if (digits.startsWith('00')) digits = digits.slice(2);
+      const cc = String((appData.settings && appData.settings.whatsappCountryCode) || '228').replace(/[^0-9]/g, '');
+      if (digits.length === 8 && cc) {
+        return cc + digits;
+      }
+      return digits;
+    }
+
+    function formatReceiptDateFr(dateStr) {
+      if (!dateStr) return '';
+      const m = String(dateStr).match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+      if (!m) return String(dateStr);
+      const base = `${m[3]}/${m[2]}/${m[1]}`;
+      return (m[4] && m[5]) ? `${base} à ${m[4]}h${m[5]}` : base;
+    }
+
+    function formatPaymentMethodLabel(method) {
+      const map = {
+        ESPECES: 'Espèces',
+        TMONEY: 'TMoney',
+        FLOOZ: 'Flooz',
+        VIREMENT: 'Virement / Carte'
+      };
+      return map[method] || method || 'Espèces';
+    }
+
+    function buildWhatsAppReceiptText(order, options = {}) {
+      const curr = (appData.settings && appData.settings.currency) || 'FCFA';
+      const storeName = ((appData.settings && appData.settings.storeName) || 'Maison Angy').toUpperCase();
+      const totalOrder = Number(order.totalOrder) || 0;
+      const remaining = order.remainingAmount !== undefined
+        ? Math.max(0, Number(order.remainingAmount) || 0)
+        : (order.paymentStatus !== 'PAYE' ? totalOrder : 0);
+      const paid = order.amountPaid !== undefined ? (Number(order.amountPaid) || 0) : Math.max(0, totalOrder - remaining);
+      const payments = Array.isArray(order.payments) ? order.payments : [];
+      const trancheCount = payments.length;
+      const latestPay = options.latestPayment || (trancheCount > 0 ? payments[trancheCount - 1] : null);
+      const justPaid = Number(options.justPaidAmount) || 0;
+
+      let titleLine = '🧾 *FACTURE / TICKET DE CAISSE*';
+      if (remaining === 0 && trancheCount > 1) {
+        titleLine = `🧾 *FACTURE SOLDÉE — REÇU FINAL (TRANCHE #${trancheCount})*`;
+      } else if (remaining === 0) {
+        titleLine = '🧾 *FACTURE / TICKET DE CAISSE — PAYÉ 100%*';
+      } else if (paid > 0 && trancheCount >= 1) {
+        titleLine = `🧾 *REÇU DE PAIEMENT — TRANCHE #${trancheCount}*`;
+      } else {
+        titleLine = '🧾 *FACTURE À CRÉDIT (SOLDE EN ATTENTE)*';
+      }
+
+      const lines = [];
+      lines.push(`✨ *${storeName} COLLECTION* ✨`);
+      lines.push(titleLine);
+      lines.push('━━━━━━━━━━━━━━━━━━━━━━');
+      lines.push(`📋 *N° Facture :* ${order.id}`);
+      lines.push(`📅 *Date :* ${formatReceiptDateFr(justPaid && latestPay ? latestPay.date : order.createdAt)}`);
+      lines.push(`👤 *Cliente :* ${(order.customerName || 'Cliente').trim()}`);
+      lines.push('━━━━━━━━━━━━━━━━━━━━━━');
+      lines.push(justPaid > 0 ? '🛍️ *RAPPEL DES ARTICLES :*' : '🛍️ *ARTICLES ACHETÉS :*');
+
+      (order.items || []).forEach(it => {
+        const qty = Number(it.quantity) || 1;
+        const pu = Number(it.unitPrice) || 0;
+        const lt = pu * qty;
+        const name = (it.productName || 'Article').trim();
+        lines.push(`• ${qty}x ${name} (${pu.toLocaleString('fr-FR')} F) = *${lt.toLocaleString('fr-FR')} ${curr}*`);
+      });
+
+      if ((Number(order.deliveryFee) || 0) > 0 && order.deliveryFeePayer !== 'BOUTIQUE') {
+        lines.push(`• 🛵 Frais de livraison = *${Number(order.deliveryFee).toLocaleString('fr-FR')} ${curr}*`);
+      }
+
+      lines.push('━━━━━━━━━━━━━━━━━━━━━━');
+
+      if (payments.length > 1) {
+        lines.push('💳 *HISTORIQUE DES VERSEMENTS :*');
+        payments.forEach((p, idx) => {
+          const tag = (justPaid > 0 && idx === payments.length - 1) ? ' ⬅️ _Aujourd\'hui_' : '';
+          lines.push(`• Tranche #${idx + 1} (${formatReceiptDateFr(p.date)}) : *+${(Number(p.amount) || 0).toLocaleString('fr-FR')} ${curr}* (${formatPaymentMethodLabel(p.method)})${tag}`);
+        });
+        lines.push('━━━━━━━━━━━━━━━━━━━━━━');
+      }
+
+      lines.push(`💰 *TOTAL FACTURE :* *${totalOrder.toLocaleString('fr-FR')} ${curr}*`);
+
+      if (justPaid > 0) {
+        const methodLbl = formatPaymentMethodLabel(latestPay && latestPay.method);
+        lines.push(`💵 *Versement reçu aujourd'hui (Tranche #${trancheCount}) :* *+${justPaid.toLocaleString('fr-FR')} ${curr}* (${methodLbl})`);
+      } else if (paid > 0 && trancheCount === 1) {
+        const methodLbl = formatPaymentMethodLabel(latestPay ? latestPay.method : order.paymentMethod);
+        lines.push(`💵 *Versement reçu (Tranche #1) :* *+${paid.toLocaleString('fr-FR')} ${curr}* (${methodLbl})`);
+      } else if (paid === 0) {
+        lines.push(`💵 *Payé ce jour :* *0 ${curr}*`);
+      }
+
+      if (trancheCount > 1 || (paid > 0 && remaining > 0)) {
+        lines.push(`✅ *Total déjà payé :* *${paid.toLocaleString('fr-FR')} ${curr}*`);
+      }
+
+      if (remaining > 0) {
+        lines.push(`⏳ *RESTE À PAYER :* *${remaining.toLocaleString('fr-FR')} ${curr}*`);
+      } else {
+        lines.push(`✅ *STATUT : PAYÉ EN TOTALITÉ (SOLDÉ)*`);
+        lines.push(`✅ *Reste à payer :* *0 ${curr}*`);
+      }
+
+      if (order.notes && String(order.notes).trim()) {
+        lines.push(`📝 *Note :* ${String(order.notes).trim()}`);
+      }
+
+      lines.push('━━━━━━━━━━━━━━━━━━━━━━');
+      if (remaining > 0) {
+        lines.push('Merci pour votre confiance ! Ce ticket fait foi de votre versement et du reste à solder. 💛');
+      } else {
+        lines.push('Merci infiniment pour votre achat et votre fidélité ! 💛');
+      }
+      lines.push('_Maison Angy Collection — Mode & Élégance au Féminin (Lomé)_');
+
+      return lines.join('\n');
+    }
+
+    async function sendOrderTicketWhatsApp(orderId) {
+      const o = (appData.orders || []).find(ord => ord.id === orderId) || (window._activeReceiptOpts && window._activeReceiptOpts.orderFallback);
       if (!o) return;
+
+      const phoneInput = document.getElementById('receipt_wa_phone');
+      const typedPhone = phoneInput ? phoneInput.value.trim() : (o.customerPhone || '');
+
+      // Auto-save phone number to order if newly entered/updated
+      if (phoneInput && typedPhone && typedPhone !== (o.customerPhone || '').trim()) {
+        o.customerPhone = typedPhone;
+        fetch('/api/orders/' + orderId, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ customerPhone: typedPhone })
+        }).catch(() => {});
+      }
+
+      const text = buildWhatsAppReceiptText(o, window._activeReceiptOpts || {});
+      const waPhone = formatWhatsAppPhoneNumber(typedPhone || o.customerPhone || '');
+      const url = waPhone
+        ? `https://wa.me/${waPhone}?text=${encodeURIComponent(text)}`
+        : `https://wa.me/?text=${encodeURIComponent(text)}`;
+
+      window.open(url, '_blank');
+      showToast(waPhone
+        ? '💬 Ticket ouvert dans WhatsApp de la cliente ! Appuyez sur Envoyer.'
+        : '💬 WhatsApp ouvert ! Choisissez la cliente dans vos contacts et appuyez sur Envoyer.');
+    }
+
+    function copyOrderTicketText(orderId) {
+      const o = (appData.orders || []).find(ord => ord.id === orderId) || (window._activeReceiptOpts && window._activeReceiptOpts.orderFallback);
+      if (!o) return;
+      const text = buildWhatsAppReceiptText(o, window._activeReceiptOpts || {});
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text)
+          .then(() => showToast('📋 Ticket copié ! Vous pouvez le coller directement dans WhatsApp.'))
+          .catch(() => fallbackCopyText(text));
+      } else {
+        fallbackCopyText(text);
+      }
+    }
+
+    function fallbackCopyText(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('📋 Ticket copié ! Vous pouvez le coller directement dans WhatsApp.');
+      } catch (_) {
+        alert('Impossible de copier automatiquement.');
+      }
+      document.body.removeChild(ta);
+    }
+
+    function drawCanvasRoundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    }
+
+    function truncateCanvasText(ctx, text, maxWidth) {
+      const str = String(text || '');
+      if (ctx.measureText(str).width <= maxWidth) return str;
+      let res = str;
+      while (res.length > 1 && ctx.measureText(res + '…').width > maxWidth) {
+        res = res.slice(0, -1);
+      }
+      return res + '…';
+    }
+
+    function renderReceiptCanvasBlob(order, opts = {}) {
+      return new Promise((resolve, reject) => {
+        const curr = (appData.settings && appData.settings.currency) || 'FCFA';
+        const items = order.items || [];
+        const payments = order.payments || [];
+        const totalOrder = Number(order.totalOrder) || 0;
+        const remaining = order.remainingAmount !== undefined
+          ? Math.max(0, Number(order.remainingAmount) || 0)
+          : (order.paymentStatus !== 'PAYE' ? totalOrder : 0);
+        const paid = order.amountPaid !== undefined ? (Number(order.amountPaid) || 0) : Math.max(0, totalOrder - remaining);
+        const justPaid = Number(opts.justPaidAmount) || 0;
+        const hasDelivery = (Number(order.deliveryFee) || 0) > 0 && order.deliveryFeePayer !== 'BOUTIQUE';
+
+        const W = 720;
+        const pad = 36;
+        const innerW = W - pad * 2;
+        const itemsHeight = 46 + items.length * 36 + (hasDelivery ? 34 : 0);
+        const summaryHeight = justPaid > 0 ? 196 : 162;
+        const paymentsHeight = payments.length > 0 ? (48 + payments.length * 30 + 14) : 0;
+        const notesHeight = (order.notes && String(order.notes).trim()) ? 48 : 0;
+        const H = 148 + 106 + itemsHeight + 20 + summaryHeight + 18 + paymentsHeight + notesHeight + 84;
+
+        const canvas = document.createElement('canvas');
+        canvas.width = W;
+        canvas.height = H;
+        const ctx = canvas.getContext('2d');
+
+        // Background
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, W, H);
+
+        // Top Luxury Header
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, W, 134);
+        ctx.fillStyle = '#c59b27';
+        ctx.fillRect(0, 130, W, 5);
+
+        ctx.fillStyle = '#f5d061';
+        ctx.font = 'bold 28px Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('MAISON ANGY COLLECTION', W / 2, 48);
+
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '600 15px Arial, sans-serif';
+        ctx.fillText('FACTURE / TICKET DE CAISSE OFFICIEL — LOMÉ', W / 2, 74);
+
+        // Status Pill in header
+        let pillBg = '#10b981';
+        let pillTxt = '✅ PAYÉ EN TOTALITÉ (SOLDÉ)';
+        if (remaining > 0 && paid > 0) {
+          pillBg = '#f59e0b';
+          pillTxt = `⏳ ACOMPTE / TRANCHE #${payments.length} — RESTE DÛ`;
+        } else if (remaining > 0 && paid === 0) {
+          pillBg = '#ef4444';
+          pillTxt = '🔴 FACTURE À CRÉDIT — SOLDE EN ATTENTE';
+        }
+        ctx.font = 'bold 14px Arial, sans-serif';
+        const pillW = Math.min(460, ctx.measureText(pillTxt).width + 34);
+        drawCanvasRoundRect(ctx, (W - pillW) / 2, 88, pillW, 30, 15);
+        ctx.fillStyle = pillBg;
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(pillTxt, W / 2, 108);
+
+        // Meta box
+        let y = 152;
+        drawCanvasRoundRect(ctx, pad, y, innerW, 90, 10);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fill();
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#64748b';
+        ctx.font = '600 14px Arial, sans-serif';
+        ctx.fillText('N° Facture :', pad + 16, y + 28);
+        ctx.fillText('Cliente :', pad + 16, y + 54);
+        ctx.fillText('Téléphone :', pad + 16, y + 78);
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 15px Arial, sans-serif';
+        ctx.fillText(String(order.id || ''), pad + 115, y + 28);
+        ctx.fillText(truncateCanvasText(ctx, order.customerName || 'Cliente', 240), pad + 115, y + 54);
+        ctx.fillText(order.customerPhone || 'Non renseigné', pad + 115, y + 78);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#64748b';
+        ctx.font = '600 13px Arial, sans-serif';
+        ctx.fillText('Date :', W - pad - 16, y + 28);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 14px Arial, sans-serif';
+        ctx.fillText(formatReceiptDateFr(order.createdAt), W - pad - 16, y + 50);
+
+        // Items Table
+        y += 108;
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 15px Arial, sans-serif';
+        ctx.fillText('ARTICLE', pad + 8, y + 18);
+        ctx.textAlign = 'center';
+        ctx.fillText('QTÉ', pad + 380, y + 18);
+        ctx.textAlign = 'right';
+        ctx.fillText('P.U.', pad + 495, y + 18);
+        ctx.fillText('TOTAL', W - pad - 8, y + 18);
+
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(pad, y + 28);
+        ctx.lineTo(W - pad, y + 28);
+        ctx.stroke();
+
+        y += 52;
+        items.forEach((it, idx) => {
+          const qty = Number(it.quantity) || 1;
+          const pu = Number(it.unitPrice) || 0;
+          const lt = qty * pu;
+          ctx.fillStyle = '#1e293b';
+          ctx.font = '600 15px Arial, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(truncateCanvasText(ctx, (it.productName || 'Article').trim(), 345), pad + 8, y);
+          ctx.textAlign = 'center';
+          ctx.fillText(String(qty), pad + 380, y);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = '#475569';
+          ctx.fillText(pu.toLocaleString('fr-FR') + ' F', pad + 495, y);
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 15px Arial, sans-serif';
+          ctx.fillText(lt.toLocaleString('fr-FR') + ' ' + curr, W - pad - 8, y);
+
+          ctx.strokeStyle = '#f1f5f9';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(pad, y + 12);
+          ctx.lineTo(W - pad, y + 12);
+          ctx.stroke();
+          y += 36;
+        });
+
+        if (hasDelivery) {
+          ctx.fillStyle = '#475569';
+          ctx.font = '600 14px Arial, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText('Frais de livraison', pad + 8, y);
+          ctx.textAlign = 'right';
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 14px Arial, sans-serif';
+          ctx.fillText(Number(order.deliveryFee).toLocaleString('fr-FR') + ' ' + curr, W - pad - 8, y);
+          y += 34;
+        }
+
+        // Financial Summary Card
+        y += 8;
+        drawCanvasRoundRect(ctx, pad, y, innerW, summaryHeight, 12);
+        ctx.fillStyle = remaining > 0 ? '#fffbeb' : '#f0fdf4';
+        ctx.fill();
+        ctx.strokeStyle = remaining > 0 ? '#f59e0b' : '#22c55e';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        let sy = y + 32;
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#334155';
+        ctx.font = '600 16px Arial, sans-serif';
+        ctx.fillText('TOTAL FACTURE', pad + 20, sy);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 18px Arial, sans-serif';
+        ctx.fillText(`${totalOrder.toLocaleString('fr-FR')} ${curr}`, W - pad - 20, sy);
+
+        if (justPaid > 0) {
+          sy += 34;
+          ctx.textAlign = 'left';
+          ctx.fillStyle = '#047857';
+          ctx.font = 'bold 16px Arial, sans-serif';
+          ctx.fillText(`VERSEMENT REÇU AUJOURD'HUI (Tranche #${payments.length})`, pad + 20, sy);
+          ctx.textAlign = 'right';
+          ctx.fillText(`+ ${justPaid.toLocaleString('fr-FR')} ${curr}`, W - pad - 20, sy);
+        }
+
+        sy += 34;
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#15803d';
+        ctx.font = 'bold 16px Arial, sans-serif';
+        ctx.fillText('TOTAL DÉJÀ PAYÉ', pad + 20, sy);
+        ctx.textAlign = 'right';
+        ctx.fillText(`+ ${paid.toLocaleString('fr-FR')} ${curr}`, W - pad - 20, sy);
+
+        // Big Bottom Highlighted Balance Strip
+        sy += 24;
+        drawCanvasRoundRect(ctx, pad + 14, sy, innerW - 28, 52, 10);
+        ctx.fillStyle = remaining > 0 ? '#dc2626' : '#16a34a';
+        ctx.fill();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 19px Arial, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(remaining > 0 ? 'RESTE À PAYER :' : 'STATUT FINAL :', pad + 30, sy + 33);
+        ctx.textAlign = 'right';
+        ctx.fillText(remaining > 0 ? `${remaining.toLocaleString('fr-FR')} ${curr}` : `SOLDÉ 100% (0 ${curr})`, W - pad - 30, sy + 33);
+
+        y += summaryHeight + 18;
+
+        // Payment history
+        if (payments.length > 0) {
+          ctx.textAlign = 'left';
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 14px Arial, sans-serif';
+          ctx.fillText('HISTORIQUE DES VERSEMENTS :', pad + 4, y + 18);
+          y += 34;
+
+          payments.forEach((p, idx) => {
+            ctx.fillStyle = '#475569';
+            ctx.font = '600 14px Arial, sans-serif';
+            ctx.textAlign = 'left';
+            ctx.fillText(`• Tranche #${idx + 1} (${formatPaymentMethodLabel(p.method)}) — ${formatReceiptDateFr(p.date)}`, pad + 10, y + 12);
+            ctx.textAlign = 'right';
+            ctx.fillStyle = '#15803d';
+            ctx.font = 'bold 14px Arial, sans-serif';
+            ctx.fillText(`+ ${(Number(p.amount) || 0).toLocaleString('fr-FR')} ${curr}`, W - pad - 10, y + 12);
+            y += 30;
+          });
+          y += 10;
+        }
+
+        if (order.notes && String(order.notes).trim()) {
+          ctx.textAlign = 'left';
+          ctx.fillStyle = '#64748b';
+          ctx.font = 'italic 13px Arial, sans-serif';
+          ctx.fillText(truncateCanvasText(ctx, 'Note : ' + String(order.notes).trim(), innerW), pad + 4, y + 18);
+          y += 42;
+        }
+
+        // Footer
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(pad, H - 64);
+        ctx.lineTo(W - pad, H - 64);
+        ctx.stroke();
+
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 15px Arial, sans-serif';
+        ctx.fillText('Merci pour votre confiance et votre fidélité ! 💛', W / 2, H - 36);
+        ctx.fillStyle = '#64748b';
+        ctx.font = '600 12px Arial, sans-serif';
+        ctx.fillText('Maison Angy Collection — Mode & Élégance au Féminin (Lomé)', W / 2, H - 16);
+
+        canvas.toBlob(blob => {
+          if (blob) resolve(blob);
+          else reject(new Error('Impossible de générer l\'image du ticket.'));
+        }, 'image/png');
+      });
+    }
+
+    async function shareOrDownloadReceiptPng(orderId) {
+      const o = (appData.orders || []).find(ord => ord.id === orderId) || (window._activeReceiptOpts && window._activeReceiptOpts.orderFallback);
+      if (!o) return;
+      try {
+        const blob = await renderReceiptCanvasBlob(o, window._activeReceiptOpts || {});
+        const fileName = `Ticket_MaisonAngy_${o.id}.png`;
+        const file = new File([blob], fileName, { type: 'image/png' });
+
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          try {
+            await navigator.share({
+              files: [file],
+              title: `Facture Maison Angy ${o.id}`,
+              text: `Voici votre ticket Maison Angy (${o.id}) ✨`
+            });
+            showToast('🖼️ Ticket image partagé avec succès !');
+            return;
+          } catch (shareErr) {
+            if (shareErr && shareErr.name === 'AbortError') return;
+          }
+        }
+
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showToast('🖼️ Ticket image téléchargé ! Envoyez-le directement dans WhatsApp.');
+      } catch (err) {
+        alert('Erreur génération ticket image : ' + err.message);
+      }
+    }
+
+    // --- 🧾 ORDER RECEIPT / DETAIL MODAL (WITH WHATSAPP TICKET & PNG EXPORT) ---
+    function openOrderDetailModal(orderId, opts = {}) {
+      const o = (appData.orders || []).find(ord => ord.id === orderId) || opts.orderFallback;
+      if (!o) return;
+      window._activeReceiptOpts = { ...opts, orderFallback: o };
       const curr = appData.settings.currency || 'FCFA';
-      const remaining = o.remainingAmount !== undefined ? o.remainingAmount : (o.paymentStatus !== 'PAYE' ? o.totalOrder : 0);
-      const paid = o.amountPaid || (o.totalOrder - remaining);
+      const remaining = o.remainingAmount !== undefined ? Math.max(0, Number(o.remainingAmount) || 0) : (o.paymentStatus !== 'PAYE' ? (Number(o.totalOrder) || 0) : 0);
+      const paid = o.amountPaid !== undefined ? (Number(o.amountPaid) || 0) : Math.max(0, (Number(o.totalOrder) || 0) - remaining);
+      const payments = o.payments || [];
+      const justPaid = Number(opts.justPaidAmount) || 0;
+
+      let celebrationHtml = '';
+      if (opts.justCreated) {
+        celebrationHtml = `
+          <div style="background:#dcfce7; border:2px solid #22c55e; color:#166534; border-radius:8px; padding:0.75rem 0.9rem; margin-bottom:0.9rem; font-size:0.84rem; font-weight:700;">
+            🎉 Vente <strong>${o.id}</strong> enregistrée avec succès ! Envoyez maintenant le ticket à <strong>${escSaleHtml(o.customerName)}</strong> sur WhatsApp en 1 clic ci-dessous.
+          </div>
+        `;
+      } else if (justPaid > 0) {
+        celebrationHtml = remaining === 0
+          ? `<div style="background:#dcfce7; border:2px solid #22c55e; color:#166534; border-radius:8px; padding:0.75rem 0.9rem; margin-bottom:0.9rem; font-size:0.84rem; font-weight:700;">
+              🎉 Facture <strong>${o.id}</strong> entièrement SOLDÉE (+${justPaid.toLocaleString('fr-FR')} ${curr}) ! Envoyez le reçu final à <strong>${escSaleHtml(o.customerName)}</strong> sur WhatsApp.
+            </div>`
+          : `<div style="background:#fef3c7; border:2px solid #f59e0b; color:#92400e; border-radius:8px; padding:0.75rem 0.9rem; margin-bottom:0.9rem; font-size:0.84rem; font-weight:700;">
+              ✅ Tranche #${payments.length} (+${justPaid.toLocaleString('fr-FR')} ${curr}) encaissée ! Nouveau reste à payer : <strong>${remaining.toLocaleString('fr-FR')} ${curr}</strong>. Envoyez le ticket mis à jour sur WhatsApp.
+            </div>`;
+      }
+
+      const waButtonSubtext = remaining === 0
+        ? 'Facture soldée à 100% (0 F restant)'
+        : (paid > 0
+          ? `Avec tranche #${payments.length} & reste dû (${remaining.toLocaleString('fr-FR')} ${curr})`
+          : `Facture à crédit (${remaining.toLocaleString('fr-FR')} ${curr} à payer)`);
 
       document.getElementById('modalContainer').innerHTML = `
         <div class="admin-modal-overlay active">
-          <div class="admin-modal-card" style="max-width:620px;">
-            <div class="modal-head" style="background:#0f172a; color:#fff;">
+          <div class="admin-modal-card" style="max-width:650px; max-height:92vh; display:flex; flex-direction:column; overflow:hidden;">
+            <div class="modal-head" style="flex-shrink:0; background:#0f172a; color:#fff;">
               <div>
-                <h3 style="color:#c59b27; margin:0;">🧾 Ticket / Détail Commande ${o.id}</h3>
+                <h3 style="color:#c59b27; margin:0;">🧾 Ticket / Facture ${o.id}</h3>
                 <span style="font-size:0.75rem; color:#94a3b8;">${o.createdAt} | ${o.orderSource === 'DIRECTE' ? 'Vente Directe' : 'Site Web'}</span>
               </div>
               <button class="close-btn" onclick="closeModal()" style="color:#fff;">&times;</button>
             </div>
 
-            <div style="padding:1.25rem; max-height:80vh; overflow-y:auto;">
+            <div class="modal-body" style="flex:1; overflow-y:auto; padding:1.25rem;">
+              ${celebrationHtml}
+
+              <!-- BLOC ENVOI WHATSAPP DIRECT -->
+              <div style="background:linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%); border:2px solid #10b981; border-radius:10px; padding:0.9rem; margin-bottom:1rem;">
+                <div style="font-weight:800; font-size:0.9rem; color:#065f46; margin-bottom:0.5rem;">
+                  💬 Envoyer ce Ticket à la Cliente sur WhatsApp :
+                </div>
+                <div style="margin-bottom:0.65rem;">
+                  <label style="display:block; font-size:0.74rem; color:#047857; font-weight:700; margin-bottom:3px;">
+                    📱 Numéro WhatsApp de ${escSaleHtml(o.customerName)} (facultatif — laissez vide pour choisir le contact dans WhatsApp) :
+                  </label>
+                  <input type="tel" id="receipt_wa_phone" value="${escSaleHtml(o.customerPhone || '')}"
+                         placeholder="Ex: 90 12 34 56"
+                         style="width:100%; padding:0.5rem 0.65rem; border:1.5px solid #6ee7b7; border-radius:6px; font-size:0.88rem; font-weight:600; background:#fff;" />
+                </div>
+                <button type="button" onclick="sendOrderTicketWhatsApp('${o.id}')"
+                        style="width:100%; background:#16a34a; color:#fff; border:none; border-radius:8px; padding:0.72rem 1rem; font-size:0.92rem; font-weight:800; cursor:pointer; box-shadow:0 3px 10px rgba(22,163,74,0.28); display:flex; flex-direction:column; align-items:center; gap:2px;">
+                  <span>💬 Envoyer le Ticket sur WhatsApp</span>
+                  <span style="font-size:0.72rem; font-weight:600; opacity:0.92;">${waButtonSubtext}</span>
+                </button>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.5rem; margin-top:0.55rem;">
+                  <button type="button" onclick="shareOrDownloadReceiptPng('${o.id}')"
+                          style="background:#0f172a; color:#f5d061; border:1px solid #c59b27; border-radius:6px; padding:0.5rem 0.65rem; font-size:0.78rem; font-weight:700; cursor:pointer;">
+                    🖼️ Ticket Image (PNG)
+                  </button>
+                  <button type="button" onclick="copyOrderTicketText('${o.id}')"
+                          style="background:#fff; color:#1e293b; border:1px solid #cbd5e1; border-radius:6px; padding:0.5rem 0.65rem; font-size:0.78rem; font-weight:700; cursor:pointer;">
+                    📋 Copier le Texte
+                  </button>
+                </div>
+              </div>
+
               <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:0.75rem; margin-bottom:1rem; font-size:0.85rem;">
-                <strong>Cliente :</strong> ${o.customerName}<br>
-                <strong>Téléphone :</strong> ${o.customerPhone || 'Non renseigné'}<br>
-                <strong>Adresse / Lieu :</strong> ${o.customerAddress || 'Maison Angy'}
+                <strong>Cliente :</strong> ${escSaleHtml(o.customerName)}<br>
+                <strong>Téléphone :</strong> ${escSaleHtml(o.customerPhone || 'Non renseigné')}<br>
+                <strong>Adresse / Lieu :</strong> ${escSaleHtml(o.customerAddress || 'Maison Angy')}
               </div>
 
               <div style="margin-bottom:1rem;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
-    <div style="font-weight:700; font-size:0.9rem;">Articles commandés :</div>
-    <button type="button" class="btn-sm-action" style="font-size:0.75rem; padding:3px 8px; background:#0f172a; color:#fef3c7; border:1px solid #c59b27; font-weight:700;" onclick="openEditOrderItemsModal('${o.id}')">✏️ Modifier les articles</button>
-  </div>
+                  <div style="font-weight:700; font-size:0.9rem;">Articles commandés :</div>
+                  <button type="button" class="btn-sm-action" style="font-size:0.75rem; padding:3px 8px; background:#0f172a; color:#fef3c7; border:1px solid #c59b27; font-weight:700;" onclick="openEditOrderItemsModal('${o.id}')">✏️ Modifier les articles</button>
+                </div>
                 <table style="width:100%; border-collapse:collapse; font-size:0.85rem;">
                   <thead>
                     <tr style="border-bottom:1px solid #cbd5e1; text-align:left;">
@@ -5098,7 +5698,7 @@
                   <tbody>
                     ${(o.items || []).map(it => `
                       <tr style="border-bottom:1px solid #f1f5f9;">
-                        <td style="padding:6px 0;">${it.productName}</td>
+                        <td style="padding:6px 0;">${escSaleHtml(it.productName)}</td>
                         <td style="padding:6px 0;">${it.quantity}</td>
                         <td style="padding:6px 0;">${(it.unitPrice || 0).toLocaleString('fr-FR')} ${curr}</td>
                         <td style="padding:6px 0; text-align:right; font-weight:700;">${((it.unitPrice || 0) * (it.quantity || 1)).toLocaleString('fr-FR')} ${curr}</td>
@@ -5110,7 +5710,7 @@
 
               <div style="background:#f0fdf4; border:1px solid #86efac; border-radius:8px; padding:0.85rem; margin-bottom:1rem;">
                 <div style="display:flex; justify-content:space-between; margin-bottom:0.25rem;">
-                  <span>Total Commande :</span>
+                  <span>Total Facture :</span>
                   <strong>${(o.totalOrder || 0).toLocaleString('fr-FR')} ${curr}</strong>
                 </div>
                 <div style="display:flex; justify-content:space-between; margin-bottom:0.25rem; color:#15803d;">
@@ -5123,17 +5723,17 @@
                 </div>
               </div>
 
-              <div style="margin-bottom:1rem;">
-                <div style="font-weight:700; margin-bottom:0.5rem; font-size:0.9rem;">Historique des Versements Reçus :</div>
-                ${(!o.payments || o.payments.length === 0) ? `
-                  <div style="color:#64748b; font-size:0.85rem; font-style:italic;">Aucun versement enregistré pour le moment.</div>
+              <div style="margin-bottom:0.5rem;">
+                <div style="font-weight:700; margin-bottom:0.5rem; font-size:0.9rem;">Historique des Tranches / Versements Reçus :</div>
+                ${payments.length === 0 ? `
+                  <div style="color:#64748b; font-size:0.85rem; font-style:italic;">Aucun versement enregistré pour le moment (à crédit).</div>
                 ` : `
                   <div style="display:flex; flex-direction:column; gap:0.4rem;">
-                    ${o.payments.map((p, pIdx) => `
+                    ${payments.map((p, pIdx) => `
                       <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:0.5rem 0.75rem; display:flex; justify-content:space-between; align-items:center; font-size:0.82rem;">
                         <div>
-                          <strong>Versement #${pIdx + 1}</strong> (${p.method || 'ESPECES'}) - <span style="color:#64748b;">${p.date}</span>
-                          ${p.note ? `<div style="font-size:0.75rem; color:#64748b;">${p.note}</div>` : ''}
+                          <strong>Tranche #${pIdx + 1}</strong> (${formatPaymentMethodLabel(p.method)}) - <span style="color:#64748b;">${formatReceiptDateFr(p.date)}</span>
+                          ${p.note ? `<div style="font-size:0.75rem; color:#64748b;">${escSaleHtml(p.note)}</div>` : ''}
                         </div>
                         <div style="font-weight:800; color:#15803d; font-size:0.95rem;">
                           + ${(p.amount || 0).toLocaleString('fr-FR')} ${curr}
@@ -5143,15 +5743,15 @@
                   </div>
                 `}
               </div>
+            </div>
 
-              <div class="modal-foot" style="padding:0; margin-top:1rem; display:flex; justify-content:space-between;">
-                ${remaining > 0 ? `
-                  <button type="button" class="btn-action-primary" style="background:#10b981; color:#fff;" onclick="closeModal(); openRecordPaymentModal('${o.id}')">
-                    💵 Encaisser un Versement
-                  </button>
-                ` : '<div></div>'}
-                <button type="button" class="btn-secondary" onclick="closeModal()">Fermer</button>
-              </div>
+            <div class="modal-foot" style="flex-shrink:0; display:flex; justify-content:space-between; gap:0.5rem;">
+              ${remaining > 0 ? `
+                <button type="button" class="btn-action-primary" style="background:#10b981; color:#fff;" onclick="closeModal(); openRecordPaymentModal('${o.id}')">
+                  💵 Encaisser une Tranche
+                </button>
+              ` : '<div></div>'}
+              <button type="button" class="btn-secondary" onclick="closeModal()">Fermer</button>
             </div>
           </div>
         </div>
