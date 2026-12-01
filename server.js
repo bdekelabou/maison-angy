@@ -163,12 +163,28 @@ function computeStats(db) {
     .filter(t => t.category === 'CHARGE')
     .reduce((sum, t) => sum + (parseFloat(t.cost) || 0), 0);
 
+  function isCashSalaryTx(c) {
+    if (!c || !(parseFloat(c.retrait) > 0)) return false;
+    if (c.fromTrip || c.tripId || c.fromShipment || c.shipmentId) return false;
+    if (c.category === 'FOURNISSEUR' || c.category === 'DEPLACEMENT' || c.category === 'CHARGE') return false;
+    if (c.category === 'SALAIRE') return true;
+    const txt = String(c.commentaires || '');
+    if (/arrivage|fournisseur|marchandise/i.test(txt)) return false;
+    return /\b(salaire|salaires|paie|rémunération|remuneration)\b/i.test(txt);
+  }
+
+  function isCashChargeTx(c) {
+    if (!c || !(parseFloat(c.retrait) > 0)) return false;
+    if (c.fromTrip || c.tripId || c.fromShipment || c.shipmentId) return false;
+    return c.category === 'CHARGE';
+  }
+
   const cashSalaries = (db.cashTransactions || [])
-    .filter(c => c.retrait > 0 && !c.fromTrip && (c.category === 'SALAIRE' || /salaire|paie /i.test(c.commentaires || '')))
+    .filter(isCashSalaryTx)
     .reduce((sum, c) => sum + (parseFloat(c.retrait) || 0), 0);
 
   const cashCharges = (db.cashTransactions || [])
-    .filter(c => c.retrait > 0 && !c.fromTrip && c.category === 'CHARGE')
+    .filter(isCashChargeTx)
     .reduce((sum, c) => sum + (parseFloat(c.retrait) || 0), 0);
 
   const totalSalariesCost = tripsSalaries + cashSalaries;
@@ -563,7 +579,7 @@ const server = http.createServer(async (req, res) => {
           category: 'FOURNISSEUR',
           fromShipment: true,
           shipmentId: newShipment.id,
-          commentaires: `Paiement Arrivage Fournisseur ${shipmentNumber} - ${newShipment.supplier}`
+          commentaires: `Achat Stock Arrivage ${shipmentNumber} - ${newShipment.supplier}`
         });
         recalculateCash(db);
       }

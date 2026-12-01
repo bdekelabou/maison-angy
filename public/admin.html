@@ -2117,10 +2117,23 @@
                 </tr>
               </thead>
               <tbody>
-                ${txs.slice().reverse().map((t, idx) => `
+                ${txs.slice().reverse().map((t, idx) => {
+                  let catTag = '';
+                  if (t.retrait > 0) {
+                    if (t.fromShipment || t.shipmentId || t.category === 'FOURNISSEUR' || /arrivage|fournisseur|marchandise/i.test(t.commentaires || '')) {
+                      catTag = '<span style="display:inline-block; margin-left:6px; padding:1px 6px; border-radius:4px; font-size:0.7rem; font-weight:700; background:#fef3c7; color:#92400e;">📦 Achat Stock</span>';
+                    } else if (t.category === 'SALAIRE') {
+                      catTag = '<span style="display:inline-block; margin-left:6px; padding:1px 6px; border-radius:4px; font-size:0.7rem; font-weight:700; background:#ede9fe; color:#6d28d9;">👩‍💼 Salaire</span>';
+                    } else if (t.category === 'CHARGE') {
+                      catTag = '<span style="display:inline-block; margin-left:6px; padding:1px 6px; border-radius:4px; font-size:0.7rem; font-weight:700; background:#fee2e2; color:#b91c1c;">📋 Charge</span>';
+                    } else if (t.category === 'DEPLACEMENT' || t.fromTrip || t.tripId) {
+                      catTag = '<span style="display:inline-block; margin-left:6px; padding:1px 6px; border-radius:4px; font-size:0.7rem; font-weight:700; background:#ffedd5; color:#c2410c;">🛵 Déplacement</span>';
+                    }
+                  }
+                  return `
                   <tr>
                     <td style="font-size:0.8rem; color:#64748b;">${t.dateTime}</td>
-                    <td><strong>${t.commentaires || 'Opération'}</strong></td>
+                    <td><strong>${t.commentaires || 'Opération'}</strong>${catTag}</td>
                     <td>
                       ${t.encaissement > 0 ? `<span style="color:#10b981; font-weight:700;">+${t.encaissement.toLocaleString('fr-FR')} F (Vente)</span>` : ''}
                       ${t.depot > 0 ? `<span style="color:#3b82f6; font-weight:700;">+${t.depot.toLocaleString('fr-FR')} F (Dépôt)</span>` : ''}
@@ -2131,7 +2144,8 @@
                       ${idx === 0 ? `<button class="btn-sm-action primary" onclick="deleteCash(${t.id})" style="background:#ef4444; color:#fff; border:none; padding:6px; border-radius:4px; cursor:pointer;" title="Supprimer">🗑️</button>` : ''}
                     </td>
                   </tr>
-                `).join('')}
+                `;
+                }).join('')}
               </tbody>
             </table>
           </div>
@@ -2176,13 +2190,29 @@
       const allTrips = appData.trips || [];
       const allCash = appData.cashTransactions || [];
 
+      function isCashSalaryTx(c) {
+        if (!c || !(parseFloat(c.retrait) > 0)) return false;
+        if (c.fromTrip || c.tripId || c.fromShipment || c.shipmentId) return false;
+        if (c.category === 'FOURNISSEUR' || c.category === 'DEPLACEMENT' || c.category === 'CHARGE') return false;
+        if (c.category === 'SALAIRE') return true;
+        const txt = String(c.commentaires || '');
+        if (/arrivage|fournisseur|marchandise/i.test(txt)) return false;
+        return /\b(salaire|salaires|paie|rémunération|remuneration|gérante|gerante|assistante)\b/i.test(txt);
+      }
+
+      function isCashChargeTx(c) {
+        if (!c || !(parseFloat(c.retrait) > 0)) return false;
+        if (c.fromTrip || c.tripId || c.fromShipment || c.shipmentId) return false;
+        return c.category === 'CHARGE';
+      }
+
       // Collect all available months
       const monthSet = new Set(['2026-10', new Date().toISOString().slice(0, 7)]);
       deliveredOrders.forEach(o => monthSet.add(extractYearMonth(o.date || o.createdAt)));
       allTrips.forEach(t => monthSet.add(extractYearMonth(t.date || t.dateTime)));
       (appData.stockLosses || []).forEach(l => monthSet.add(extractYearMonth(l.date || l.createdAt)));
       allCash.forEach(c => {
-        if (c.category === 'SALAIRE' || c.category === 'CHARGE' || /salaire|paie|gérante|assistante/i.test(c.commentaires || '')) {
+        if (isCashSalaryTx(c) || isCashChargeTx(c)) {
           monthSet.add(extractYearMonth(c.date || c.dateTime));
         }
       });
@@ -2203,8 +2233,8 @@
         const tripsSalaire = trps.filter(t => t.category === 'SALAIRE').reduce((sum, t) => sum + (t.cost || 0), 0);
         const tripsCharge = trps.filter(t => t.category === 'CHARGE').reduce((sum, t) => sum + (t.cost || 0), 0);
 
-        const cashSalaire = csh.filter(c => !c.tripId && (c.category === 'SALAIRE' || /salaire|paie|gérante|assistante/i.test(c.commentaires || ''))).reduce((sum, c) => sum + (c.retrait || 0), 0);
-        const cashCharge = csh.filter(c => !c.tripId && c.category === 'CHARGE').reduce((sum, c) => sum + (c.retrait || 0), 0);
+        const cashSalaire = csh.filter(isCashSalaryTx).reduce((sum, c) => sum + (parseFloat(c.retrait) || 0), 0);
+        const cashCharge = csh.filter(isCashChargeTx).reduce((sum, c) => sum + (parseFloat(c.retrait) || 0), 0);
 
         const totalLosses = lss.filter(l => l.type === 'PERTE' || l.type === 'AVARIE').reduce((sum, l) => sum + (parseFloat(l.totalCost) || 0), 0);
         const totalGifts = lss.filter(l => l.type === 'OFFERT' || l.type === 'CADEAU' || l.type === 'ECHANTILLON').reduce((sum, l) => sum + (parseFloat(l.totalCost) || 0), 0);
